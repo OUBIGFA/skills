@@ -24,6 +24,7 @@ from typing import Callable
 from . import egress as egress_mod
 from . import liveness as live_mod
 from . import services as services_mod
+from . import resources
 from . import speed as speed_mod
 from .browser import BrowserPool
 from .egress import is_ip_region_inconsistent
@@ -93,9 +94,12 @@ def add_flow_arguments(parser):
     parser.add_argument("--mihomo", help="显式指定 Mihomo 可执行文件路径 (跑机基线出口也经它探测)")
     parser.add_argument("--batch-size", type=int, default=64,
                         help="单个临时内核实例承载的节点监听数 (默认: 64)；某节点配置被内核拒绝时自动二分隔离")
-    parser.add_argument("--alive-workers", type=int, default=64,
-                        help="测活门禁与采样并发数 (默认: 64；门禁每节点只发 1 次请求)")
-    parser.add_argument("--workers", type=int, default=8, help="服务检测线同时检测的节点数 (默认: 8，同时为常驻浏览器数)")
+    parser.add_argument("--alive-workers", type=int, default=None,
+                        help="测活并发数 (默认按本机资源预算：min(64, 可用核心 × 3))")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="服务检测并发数，同时为常驻浏览器数 (默认按本机资源预算，至少 1)")
+    parser.add_argument("--resource-share", type=float, default=resources.MAX_RESOURCE_SHARE,
+                        help="最多使用本机多少比例的 CPU 与内存 (默认且上限 0.6)")
     parser.add_argument("--dry-run", action="store_true", help="干跑测试: 仅解析节点与模版，不发起真实网络连接")
     parser.add_argument("--start-index", type=int, default=0, help="从指定节点序号 (0-based) 开始测试")
     parser.add_argument("--checkpoint", help="断点续测状态 JSON 文件路径 (默认自动开启并保存至 _temp/checkpoints/)")
@@ -817,6 +821,9 @@ class ProbeRun:
 def prepare_run(args, check_output=True):
     """解析运行 Profile、校验测速参数与 (需导出时) 母版，出错直接退出；返回 (profile_name, profile)。"""
     profile_name, profile = speed_mod.apply_profile(args)
+    plan = resources.apply_budget(args)
+    print(f"[资源] 最多使用本机 {int(min(args.resource_share, resources.MAX_RESOURCE_SHARE) * 100)}% 资源："
+          f"可用核心 {plan['cores']}，服务并发/常驻浏览器 {args.workers}，测活并发 {args.alive_workers}")
     error = speed_mod.validate_speed_options(args) if args.speed_test else None
     if error:
         print(f"错误: {error}")
@@ -855,6 +862,7 @@ def run_probe(args, profile_name, profile, kernel, proxies, export, mihomo_bin=N
     返回进程退出码：全部淘汰时写报告并返回 1，不导出空配置。
     """
     start_time = started or time.time()
+    resources.lower_priority()  # 子进程 mihomo / Chromium 继承低优先级，前台程序优先获得 CPU
     run = ProbeRun(args, profile_name, kernel, proxies, mihomo_bin, probes)
     dims = run.dims
     print(f"[2/4] 测试维度与流程 ({kernel.label} 内核):")

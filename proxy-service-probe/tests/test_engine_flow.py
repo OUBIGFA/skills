@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 from engine.flow import Probes
+from engine.resources import budget
 from engine.liveness import GateResult, Liveness
 
 RUNNER_IP = "120.0.0.1"
@@ -538,7 +539,7 @@ class TestFlowResilience(FlowHarness):
                 self.assertEqual(row["ai_observations"], ai["observations"])
                 self.assertFalse(row["youtube_passed"])
                 self.assertTrue(report["test_dimensions"]["browser_shield"])
-                self.assertEqual(report["pipeline"]["service_workers"], 8)
+                self.assertEqual(report["pipeline"]["service_workers"], budget()["browsers"])
                 self.assertEqual(report["pipeline"]["speed_workers"], 1)
 
     def test_declared_landing_waits_for_direct_recheck_and_strips_lnd_when_direct_passes(self):
