@@ -233,3 +233,8 @@ def arrange(items, resort=False):
     for it in sorted(pending, key=lambda it: (int(it.inconsistent), it.orig_index)):
         it.badges.slot = allocators[it.badges.cc].next_slot()
     return [it for group in _ordered(items, resort=False) for it in group]
+
+
+def order(items, resort=False):
+    """只排序、不改编号：地区位阶 → 主池在前沉底池在后 → 默认按编号 / resort 按能力与信誉。"""
+    return [it for group in _ordered(items, resort) for it in group]
