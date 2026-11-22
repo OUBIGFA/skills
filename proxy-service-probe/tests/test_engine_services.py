@@ -1,0 +1,537 @@
+# -*- coding: utf-8 -*-
+"""服务探针：AI 六平台、流媒体判据、WAF 五站与 Sentinel 难度分级、免盾汇总。"""
+import json
+import os
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import MagicMock, patch
+
+import requests
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+from core.tls_fingerprint import StreamingResponse
+from engine.services import (classify_disney, classify_netflix, classify_sentinel, evaluate_waf_shield,
+                             probe_all_ai, probe_cf_strict_trace, probe_claude, probe_gemini, probe_google_youtube,
+                             probe_groq, probe_grok, probe_huggingface, probe_openai, probe_openai_sentinel,
+                             probe_reddit_fastly, shield_passed, shield_summary)
+
+
+class TestAIProbe(unittest.TestCase):
+
+    def test_gemini_detection(self):
+        # 1. 正常解锁
+        res = probe_gemini({"gemini_available": True, "is_sent_to_china": False})
+        self.assertEqual(res["status"], "passed")
+
+        # 2. 地区不支持
+        res_unsupp = probe_gemini({"gemini_available": False, "is_sent_to_china": False})
+        self.assertEqual(res_unsupp["status"], "blocked")
+
+        # 3. 送中标记剥离
+        res_cn = probe_gemini({"gemini_available": True, "is_sent_to_china": True})
+        self.assertEqual(res_cn["status"], "blocked")
+        self.assertEqual(res_cn["reason"], "google_region_cn")
+
+    @patch("engine.services.requests.Session")
+    def test_groq_passed(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        # console 200, chat 200, api 401
+        r_console = MagicMock(status_code=200, text="<html>GroqCloud</html>", headers={})
+        r_chat = MagicMock(status_code=200, text="<html>GroqChat</html>", headers={})
+        r_api = MagicMock(status_code=401, text='{"error":{"message":"Invalid API Key"}}', headers={})
+        session.get.side_effect = [r_console, r_chat, r_api]
+
+        res = probe_groq(None)
+        self.assertEqual(res["status"], "passed")
+        self.assertEqual(res["reason"], "expected_response")
+
+    @patch("engine.services.requests.Session")
+    def test_groq_blocked_access_denied(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        # console 403 Access denied
+        r_console = MagicMock(status_code=403, text='{"error":{"message":"Access denied. Please check your network settings."}}', headers={})
+        session.get.return_value = r_console
+
+        res = probe_groq(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["reason"], "access_denied_403")
+
+    @patch("engine.services.requests.Session")
+    def test_groq_blocked_cf_challenge(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        r_console = MagicMock(status_code=403, text="<html>Just a moment...</html>", headers={"cf-mitigated": "challenge"})
+        session.get.return_value = r_console
+
+        res = probe_groq(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["reason"], "cloudflare_challenge")
+
+    @patch("engine.services.requests.Session")
+    def test_groq_timeout(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+        session.get.side_effect = requests.exceptions.ConnectTimeout("Connection timed out")
+
+        res = probe_groq(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertIn("timeout", res["reason"])
+
+    @patch("engine.services.requests.Session")
+    def test_huggingface_passed(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        r_web = MagicMock(status_code=200, text="<html><title>Hugging Face</title></html>", headers={})
+        r_api = MagicMock(status_code=200, headers={})
+        r_api.json.return_value = [{"id": "bert-base-uncased", "modelId": "bert-base-uncased"}]
+        session.get.side_effect = [r_web, r_api]
+
+        res = probe_huggingface(None)
+        self.assertEqual(res["status"], "passed")
+        self.assertEqual(res["reason"], "expected_response")
+
+    @patch("engine.services.requests.Session")
+    def test_huggingface_blocked_cf(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        r_web = MagicMock(status_code=403, text="<html>Attention Required! Cloudflare</html>", headers={"cf-mitigated": "challenge"})
+        session.get.return_value = r_web
+
+        res = probe_huggingface(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["reason"], "web_http_403")
+
+    @patch("engine.services.requests.Session")
+    def test_huggingface_connection_error(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+        session.get.side_effect = requests.exceptions.ConnectionError("Connection reset by peer")
+
+        res = probe_huggingface(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertIn("connection_error", res["reason"])
+
+    @patch("engine.services.requests.Session")
+    def test_grok_passed(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        r_web = MagicMock(status_code=200, text="<html><link href='https://cdn.grok.com' /></html>", headers={})
+        r_api = MagicMock(status_code=401, text='{"error":"No credentials presented."}', headers={})
+        session.get.side_effect = [r_web, r_api]
+
+        res = probe_grok(None)
+        self.assertEqual(res["status"], "passed")
+        self.assertEqual(res["reason"], "expected_response")
+
+    @patch("engine.services.requests.Session")
+    def test_grok_blocked_region(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+
+        r_web = MagicMock(status_code=200, text="<html>Not available in your country</html>", headers={})
+        session.get.return_value = r_web
+
+        res = probe_grok(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["reason"], "region_unsupported")
+
+    @patch("engine.services.requests.Session")
+    def test_grok_timeout(self, mock_session_cls):
+        session = MagicMock()
+        mock_session_cls.return_value = session
+        session.get.side_effect = requests.exceptions.ReadTimeout("Read timed out")
+
+        res = probe_grok(None)
+        self.assertEqual(res["status"], "blocked")
+        self.assertIn("timeout", res["reason"])
+
+    @patch("engine.services.probe_grok")
+    @patch("engine.services.probe_huggingface")
+    @patch("engine.services.probe_groq")
+    @patch("engine.services.probe_claude")
+    @patch("engine.services.probe_openai")
+    def test_probe_all_ai_all_passed(self, m_openai, m_claude, m_groq, m_hf, m_grok):
+        m_openai.return_value = {"status": "passed", "reason": "ok"}
+        m_claude.return_value = {"status": "passed", "reason": "ok"}
+        m_groq.return_value = {"status": "passed", "reason": "ok"}
+        m_hf.return_value = {"status": "passed", "reason": "ok"}
+        m_grok.return_value = {"status": "passed", "reason": "ok"}
+
+        geo_info = {"gemini_available": True, "is_sent_to_china": False}
+        res = probe_all_ai(None, google_region_info=geo_info)
+
+        self.assertTrue(res["ai_supported"])
+        self.assertEqual(res["summary"]["score"], "5/5")
+        self.assertEqual(res["summary"]["passed"], 5)
+        self.assertEqual(len(res["summary"]["failed_services"]), 0)
+        self.assertEqual(res["summary"]["all_passed"], 6)
+
+    @patch("engine.services.probe_grok")
+    @patch("engine.services.probe_huggingface")
+    @patch("engine.services.probe_groq")
+    @patch("engine.services.probe_claude")
+    @patch("engine.services.probe_openai")
+    def test_probe_all_ai_groq_failed_still_passes_ai(self, m_openai, m_claude, m_groq, m_hf, m_grok):
+        # 核心5平台全部通过，Groq 未通过：按照新规则，依然判定为 AI 全解锁 (ai_supported=True, score 5/5)
+        m_openai.return_value = {"status": "passed", "reason": "ok"}
+        m_claude.return_value = {"status": "passed", "reason": "ok"}
+        m_groq.return_value = {"status": "blocked", "reason": "access_denied_403"}
+        m_hf.return_value = {"status": "passed", "reason": "ok"}
+        m_grok.return_value = {"status": "passed", "reason": "ok"}
+
+        geo_info = {"gemini_available": True, "is_sent_to_china": False}
+        res = probe_all_ai(None, google_region_info=geo_info)
+
+        self.assertTrue(res["ai_supported"])
+        self.assertTrue(res["summary"]["ai_core_passed"])
+        self.assertFalse(res["summary"]["groq_passed"])
+        self.assertEqual(res["summary"]["score"], "5/5")
+        self.assertEqual(res["summary"]["all_passed"], 5)
+        self.assertEqual(res["summary"]["all_total"], 6)
+
+    @patch("engine.services.probe_grok")
+    @patch("engine.services.probe_huggingface")
+    @patch("engine.services.probe_groq")
+    @patch("engine.services.probe_claude")
+    @patch("engine.services.probe_openai")
+    def test_probe_all_ai_core_failed_disqualifies(self, m_openai, m_claude, m_groq, m_hf, m_grok):
+        # 核心5平台之一（如 Grok）失败：ai_supported 必须为 False
+        m_openai.return_value = {"status": "passed", "reason": "ok"}
+        m_claude.return_value = {"status": "passed", "reason": "ok"}
+        m_groq.return_value = {"status": "passed", "reason": "ok"}
+        m_hf.return_value = {"status": "passed", "reason": "ok"}
+        m_grok.return_value = {"status": "blocked", "reason": "timeout"}
+
+        geo_info = {"gemini_available": True, "is_sent_to_china": False}
+        res = probe_all_ai(None, google_region_info=geo_info)
+
+        self.assertFalse(res["ai_supported"])
+        self.assertFalse(res["summary"]["ai_core_passed"])
+
+    def test_tagger_sparkle_requires_groq(self):
+        from scripts.core.tagger import tag_and_rename_nodes
+
+        # 样本1: AI 全解锁但未解锁 Groq -> 剥夺 ✨️
+        r1 = {
+            "proxy": {"name": "🇺🇸 ✨️美国_1"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": False},
+            "youtube_passed": True,
+            "shield_passed": True,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {"cloudflare": "passed"},
+        }
+        tag_and_rename_nodes([r1])
+        self.assertNotIn("✨️", r1["final_name"])
+        self.assertIn("❇️", r1["final_name"])
+
+        # 样本2: AI 全解锁且解锁了 Groq -> 成功授予 ✨️
+        r2 = {
+            "proxy": {"name": "🇺🇸 美国_2"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": True},
+            "youtube_passed": True,
+            "shield_passed": True,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {"cloudflare": "passed"},
+        }
+        tag_and_rename_nodes([r2])
+        self.assertIn("✨️", r2["final_name"])
+        self.assertIn("❇️", r2["final_name"])
+
+        # 样本3: AI + Groq + YT 通过，但 claude 过盾失败 -> 剥夺 ✨️
+        r3 = {
+            "proxy": {"name": "🇺🇸 美国_3"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": True},
+            "youtube_passed": True,
+            "shield_passed": False,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {
+                "cloudflare": {"status": "passed"},
+                "chatgpt": {"status": "passed"},
+                "claude": {"status": "blocked"},
+                "gemini": {"status": "passed"}
+            },
+        }
+        tag_and_rename_nodes([r3])
+        self.assertNotIn("✨️", r3["final_name"])
+        self.assertIn("❇️", r3["final_name"])
+
+        # 样本4: AI + Groq + YT 通过，且 claude 与其他站过盾成功 -> 授予 ✨️
+        r4 = {
+            "proxy": {"name": "🇺🇸 美国_4"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": True},
+            "youtube_passed": True,
+            "shield_passed": True,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {
+                "cloudflare": {"status": "passed"},
+                "chatgpt": {"status": "passed"},
+                "anthropic": {"status": "passed"},
+                "gemini": {"status": "passed"},
+                "claude": {"status": "passed"}
+            },
+        }
+        tag_and_rename_nodes([r4])
+        self.assertIn("✨️", r4["final_name"])
+        self.assertIn("❇️", r4["final_name"])
+
+        # 样本5: claude 通过但其他四站均未通过 -> 剥夺 ✨️
+        r5 = {
+            "proxy": {"name": "🇺🇸 美国_5"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": True},
+            "youtube_passed": True,
+            "shield_passed": False,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {
+                "cloudflare": {"status": "blocked"},
+                "chatgpt": {"status": "blocked"},
+                "anthropic": {"status": "blocked"},
+                "gemini": {"status": "blocked"},
+                "claude": {"status": "passed"}
+            },
+        }
+        tag_and_rename_nodes([r5])
+        self.assertNotIn("✨️", r5["final_name"])
+        self.assertIn("❇️", r5["final_name"])
+
+        # 样本6: claude 通过且其他四站中仅 anthropic 一站通过 -> 成功授予 ✨️
+        r6 = {
+            "proxy": {"name": "🇺🇸 美国_6"},
+            "cc": "US",
+            "ai_supported": True,
+            "ai_details": {"groq": True},
+            "youtube_passed": True,
+            "shield_passed": True,
+            "youtube_details": {"status": "passed"},
+            "shield_details": {
+                "cloudflare": {"status": "blocked"},
+                "chatgpt": {"status": "blocked"},
+                "anthropic": {"status": "passed"},
+                "gemini": {"status": "blocked"},
+                "claude": {"status": "passed"}
+            },
+        }
+        tag_and_rename_nodes([r6])
+        self.assertIn("✨️", r6["final_name"])
+        self.assertIn("❇️", r6["final_name"])
+
+
+class TestWAFShieldProbe(unittest.TestCase):
+    @patch("engine.services.request_streaming")
+    def test_openai_sentinel_full_power(self, mock_stream):
+        mock_stream.return_value = StreamingResponse(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            body_bytes=b'{"proofofwork": {"difficulty": "0fffff"}}',
+            engine="curl_cffi:chrome131"
+        )
+        res = probe_openai_sentinel()
+        self.assertEqual(res["level"], "PASS")
+        self.assertEqual(res["score"], 20)
+        self.assertFalse(res["degraded"])
+
+    @patch("engine.services.request_streaming")
+    def test_openai_sentinel_degraded_heavy(self, mock_stream):
+        mock_stream.return_value = StreamingResponse(
+            status_code=200,
+            headers={"content-type": "application/json"},
+            body_bytes=b'{"proofofwork": {"difficulty": "000005"}}',
+            engine="curl_cffi:chrome131"
+        )
+        res = probe_openai_sentinel()
+        self.assertEqual(res["level"], "DEGRADED_HEAVY")
+        self.assertEqual(res["score"], 6)
+        self.assertTrue(res["degraded"])
+
+    @patch("engine.services.request_streaming")
+    def test_openai_sentinel_cf_mitigated(self, mock_stream):
+        mock_stream.return_value = StreamingResponse(
+            status_code=403,
+            headers={"cf-mitigated": "challenge"},
+            body_bytes=b"",
+            engine="curl_cffi:chrome131",
+            short_circuited=True
+        )
+        res = probe_openai_sentinel()
+        self.assertEqual(res["level"], "BLOCKED")
+        self.assertEqual(res["score"], 0)
+        self.assertTrue(res["degraded"])
+
+    @patch("engine.services.request_streaming")
+    def test_google_youtube_levels(self, mock_stream):
+        # 模拟 Google 200，YouTube 200 无机器人墙
+        mock_stream.side_effect = [
+            StreamingResponse(200, {}, b"Google Search IP", "curl_cffi"),
+            StreamingResponse(200, {}, b"YouTube Watch Normal Video", "curl_cffi")
+        ]
+        res = probe_google_youtube()
+        self.assertEqual(res["level"], "PASS")
+        self.assertEqual(res["score"], 20)
+
+    @patch("engine.services.request_streaming")
+    def test_reddit_fastly_blocked(self, mock_stream):
+        mock_stream.return_value = StreamingResponse(
+            403, {}, b"Blocked by network security", "curl_cffi"
+        )
+        res = probe_reddit_fastly()
+        self.assertEqual(res["level"], "BLOCKED")
+        self.assertEqual(res["score"], 0)
+        self.assertTrue(res["network_blocked"])
+
+    @patch("engine.services.request_streaming")
+    def test_cf_strict_trace_warp_wrapped(self, mock_stream):
+        # 模拟 trace 返回 warp=on，且严格站通过
+        mock_stream.side_effect = [
+            StreamingResponse(200, {}, b"warp=on\nloc=US\n", "curl_cffi"),
+            StreamingResponse(200, {}, b"Cloudflare Page Normal", "curl_cffi")
+        ]
+        res = probe_cf_strict_trace()
+        self.assertEqual(res["level"], "DEGRADED")
+        self.assertEqual(res["score"], 12)
+        self.assertTrue(res.get("is_warp_wrapped"))
+
+    @patch("engine.services.probe_cf_strict_trace")
+    @patch("engine.services.probe_tiktok_social")
+    @patch("engine.services.probe_reddit_fastly")
+    @patch("engine.services.probe_google_youtube")
+    @patch("engine.services.probe_openai_sentinel")
+    def test_evaluate_waf_shield_aggregation(self, p_ai, p_gy, p_red, p_tik, p_cf):
+        p_ai.return_value = {"level": "PASS", "score": 20, "degraded": False}
+        p_gy.return_value = {"level": "PASS", "score": 20}
+        p_red.return_value = {"level": "PASS", "score": 20}
+        p_tik.return_value = {"level": "PASS", "score": 20}
+        p_cf.return_value = {"level": "PASS", "score": 20, "warp": "off"}
+
+        res = evaluate_waf_shield()
+        self.assertEqual(res["waf_shield_score"], 100)
+        self.assertEqual(res["waf_grade"], "S")
+        self.assertEqual(res["pass_count"], 5)
+        self.assertTrue(res["sparkle_badge"])
+        self.assertTrue(res["ai_full_power"])
+        self.assertFalse(res["is_warp_wrapped"])
+        self.assertFalse(res["any_cf_mitigated"])
+
+    @patch("engine.services.probe_cf_strict_trace")
+    @patch("engine.services.probe_tiktok_social")
+    @patch("engine.services.probe_reddit_fastly")
+    @patch("engine.services.probe_google_youtube")
+    @patch("engine.services.probe_openai_sentinel")
+    def test_evaluate_waf_shield_sparkle_granted_despite_cf_mitigated(self, p_ai, p_gy, p_red, p_tik, p_cf):
+        # 模拟 4 站满分 (80分)，第 5 站虽然有 cf_mitigated 触发且有部分得分 (如总分达到 86 分且 4 站 PASS)
+        p_ai.return_value = {"level": "PASS", "score": 25, "degraded": False}
+        p_gy.return_value = {"level": "PASS", "score": 20}
+        p_red.return_value = {"level": "PASS", "score": 20}
+        p_tik.return_value = {"level": "PASS", "score": 20}
+        p_cf.return_value = {"level": "BLOCKED", "score": 5, "cf_mitigated": True, "warp": "off"}
+
+        res = evaluate_waf_shield()
+        self.assertEqual(res["waf_shield_score"], 90)
+        self.assertEqual(res["pass_count"], 4)
+        self.assertTrue(res["any_cf_mitigated"])
+        # ✨️ 条件移除了无 cf-mitigated 的限制，因此仍然获得 sparkle_badge
+        self.assertTrue(res["sparkle_badge"])
+
+
+class TestMediaAndSentinel(unittest.TestCase):
+    def test_netflix_redirect_then_200_passes(self):
+        res = classify_netflix([(200, "https://www.netflix.com/jp-en/title/81280792", "<html>LEGO</html>")])
+        self.assertEqual(res["status"], "passed")
+
+    def test_netflix_oh_no_both_originals_only(self):
+        page = "<h1>Oh no! This title is not available</h1>"
+        res = classify_netflix([(200, "https://www.netflix.com/title/81280792", page),
+                                (200, "https://www.netflix.com/title/70143836", page)])
+        self.assertEqual(res["status"], "originals_only")
+
+    def test_netflix_second_title_enough(self):
+        res = classify_netflix([(200, "https://www.netflix.com/title/81280792", "Oh no!"),
+                                (200, "https://www.netflix.com/us/title/70143836", "Breaking Bad")])
+        self.assertEqual(res["status"], "passed")
+
+    def test_netflix_403_blocked_and_login_redirect_fails(self):
+        self.assertEqual(classify_netflix([(403, "u", ""), (403, "u", "")])["status"], "blocked")
+        self.assertEqual(classify_netflix([(200, "https://www.netflix.com/login", "")])["status"], "failed")
+
+    def test_disney_redirects(self):
+        self.assertEqual(classify_disney(200, "https://www.disneyplus.com/", "x")["status"], "passed")
+        self.assertEqual(classify_disney(200, "https://www.disneyplus.com/unavailable", "")["status"], "blocked")
+        self.assertEqual(classify_disney(200, "https://preview.disneyplus.com/", "")["status"], "blocked")
+        self.assertEqual(classify_disney(403, "https://www.disneyplus.com/", "")["status"], "blocked")
+
+    def test_gemini_requires_marker(self):
+        self.assertEqual(probe_gemini({"gemini_available": None, "country_code": "HK"})["status"], "unknown")
+        self.assertEqual(probe_gemini(None)["status"], "unknown")
+
+    def test_sentinel_levels(self):
+        # 0x07a120 = 500000 >= 0x0ffff → 满血；0x0000ff = 255 → 轻度受限
+        self.assertEqual(classify_sentinel(200, False, '{"proofofwork":{"required":true,"difficulty":"07a120"}}')["level"],
+                         "PASS")
+        self.assertEqual(classify_sentinel(200, False, '{"proofofwork":{"required":true,"difficulty":"0000ff"}}')["level"],
+                         "DEGRADED_LIGHT")
+        self.assertEqual(classify_sentinel(200, False, '{"persona":"chatgpt-noauth"}')["level"], "PASS")
+        self.assertEqual(classify_sentinel(200, False, '{"truncated')["level"], "UNKNOWN")
+        self.assertEqual(classify_sentinel(401, False, '{"detail":"Unauthorized"}')["level"], "BLOCKED")
+
+    def test_sentinel_parses_difficulty_beyond_16kb(self):
+        payload = json.dumps({"token": "x" * 90000, "proofofwork": {"required": True, "difficulty": "07a120"}}).encode()
+        seen = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen["device"] = self.headers.get("oai-device-id")
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            res = probe_openai_sentinel(None, timeout=5, url=f"http://127.0.0.1:{server.server_address[1]}/s")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual((res["level"], res["pow_difficulty"]), ("PASS", "07a120"))
+        self.assertTrue(seen["device"])
+
+    @patch("engine.services.request_streaming", side_effect=OSError("down"))
+    def test_trace_failure_leaves_warp_unknown(self, _):
+        self.assertIsNone(probe_cf_strict_trace()["warp"])
+
+    def test_shield_summary(self):
+        res = {"waf_evaluation": {"waf_shield_score": 90, "pass_count": 4, "is_warp_wrapped": False,
+                                  "probes": {"openai_sentinel": {"level": "PASS"}}},
+               "waf_shield_score": 90, "cloudflare": {"status": "passed", "method": "browser"},
+               "claude": {"status": "passed", "method": "browser"}}
+        s = shield_summary(res)
+        self.assertEqual((s["passed"], s["waf_score"], s["pass_count"], s["sentinel_level"], s["warp"]),
+                         (True, 90, 4, "PASS", False))
+
+
+if __name__ == "__main__":
+    unittest.main()

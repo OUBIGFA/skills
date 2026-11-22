@@ -163,7 +163,7 @@
   - `probe_openai_sentinel(proxy)`：POST `https://chatgpt.com/backend-anon/sentinel/chat-requirements`，头 `oai-device-id: uuid4()`，`max_body_bytes=262144`。
   - `evaluate_waf_shield(proxy)`（其余四站照旧），`shield_passed(results)`。
   - `probe_services(proxies, google_region) -> dict`：AI、流媒体、WAF 三组并行。
-- [ ] 写失败用例：`test_netflix_redirect_then_200_passes`、`test_netflix_oh_no_both_originals_only`、`test_netflix_403_blocked`、`test_disney_unavailable_redirect_blocked`、`test_disney_preview_redirect_blocked`、`test_gemini_requires_marker`、`test_sentinel_parses_difficulty_beyond_16kb`（本地服务返回 90 KB JSON，`difficulty: "07a120"` → `DEGRADED_LIGHT`）。
+- [ ] 写失败用例：`test_netflix_redirect_then_200_passes`、`test_netflix_oh_no_both_originals_only`、`test_netflix_403_blocked`、`test_disney_unavailable_redirect_blocked`、`test_disney_preview_redirect_blocked`、`test_gemini_requires_marker`、`test_sentinel_parses_difficulty_beyond_16kb`（本地服务返回 90 KB JSON，`difficulty: "07a120"` → `PASS`）。
 - [ ] 实现；通过；提交 `feat(engine): add service probes`。
 
 ### Task 9: 浏览器检测
