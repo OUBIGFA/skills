@@ -25,8 +25,9 @@ LIVENESS_TARGETS = (
     "https://cp.cloudflare.com/generate_204",
     "https://captive.apple.com/hotspot-detect.html",
 )
-DIRECT_TIMEOUT = 3.5
-CHAIN_TIMEOUT = 5.0
+DIRECT_TIMEOUT = 4.5
+RECHECK_DIRECT_TIMEOUT = 6.5
+CHAIN_TIMEOUT = 6.0
 DEFAULT_LOSS_SAMPLES = 10
 DEFAULT_ATTEMPTS = DEFAULT_LOSS_SAMPLES  # 向后兼容别名
 DEFAULT_MAX_LOSS_RATE = 50.0  # 硬淘汰阈值: >= 50% 丢包判定为不可用直接淘汰
@@ -65,14 +66,20 @@ def check_alive(proxy_url, targets=LIVENESS_TARGETS, samples=DEFAULT_LOSS_SAMPLE
     session.trust_env = False
 
     consecutive_fails = 0
+    n_targets = max(1, len(targets))
     try:
         for index in range(total_target_count):
-            target = targets[index % len(targets)]
+            target = targets[index % n_targets]
+            # 第 2 轮 (n_targets <= index < 2*n_targets) 保留 Keep-Alive 供第 3 轮测得准确 1-RTT 延迟，
+            # 其余轮次强制 Connection: close 建立全新 TCP/TLS 隧道，防止连接复用掩盖新建连接丢包或断流。
+            keep_for_rtt = n_targets <= index < 2 * n_targets and index + n_targets < total_target_count
+            req_headers = {"User-Agent": UA} if keep_for_rtt else {"User-Agent": UA, "Connection": "close"}
             started = time.monotonic()
             try:
                 resp = session.get(target, proxies=proxies, timeout=(timeout, timeout),
-                                   allow_redirects=False, headers={"User-Agent": UA})
-                _ = resp.content  # 读完响应体，连接放回池中
+                                   allow_redirects=False,
+                                   headers=req_headers)
+                _ = resp.content  # 读完响应体，避免残留数据干扰统计
                 elapsed = round((time.monotonic() - started) * 1000, 1)
                 if 200 <= resp.status_code < 300:
                     records.append({"target": target, "ok": True, "ms": elapsed})
@@ -129,20 +136,41 @@ def uses_udp_transport(proxy):
     return (proxy.get("type") or "").strip().lower() in UDP_TRANSPORT_TYPES
 
 
+def _norm_server_host(proxy):
+    return str((proxy or {}).get("server") or "").strip().lower().rstrip(".")
+
+
 def pick_chain_fronts(ranked_rows, landing_proxy, limit=MAX_CHAIN_FRONTS):
     """
-    从已按偏好排好序的行中为需前置的节点取最多 limit 个前置: 协议可作前置、非落地，同一服务器只取一个
-    (避免多个前置其实是同一台机器)；被测节点走 UDP 时把声明支持 UDP 的前置提前 (其余保持原偏好顺序)。
+    从已按偏好排好序的行中为需前置的节点取最多 limit 个前置: 协议可作前置、非落地、非真家宽，
+    第一轮按不同服务器主机去重 (避免多个前置其实是同一台机器)；不足 limit 时第二轮按 (server, port) 补足。
+    被测节点走 UDP 时把声明支持 UDP 的前置提前 (其余保持原偏好顺序)。
     """
     needs_udp = uses_udp_transport(landing_proxy)
-    ordered = sorted((r for r in ranked_rows if is_front_capable(r["proxy"])),
+    ordered = sorted((r for r in ranked_rows if is_front_capable(r["proxy"], row=r)),
                      key=lambda r: needs_udp and not r["proxy"].get("udp"))
-    chosen, servers = [], set()
+    chosen = []
+    seen_hosts = set()
+    seen_endpoints = set()
     for row in ordered:
-        server = (row["proxy"].get("server"), row["proxy"].get("port"))
-        if server in servers:
+        host = _norm_server_host(row["proxy"])
+        ep = (host, row["proxy"].get("port"))
+        if host and host in seen_hosts:
             continue
-        servers.add(server)
+        if ep in seen_endpoints:
+            continue
+        if host:
+            seen_hosts.add(host)
+        seen_endpoints.add(ep)
+        chosen.append(row)
+        if len(chosen) >= limit:
+            return chosen
+    for row in ordered:
+        host = _norm_server_host(row["proxy"])
+        ep = (host, row["proxy"].get("port"))
+        if ep in seen_endpoints:
+            continue
+        seen_endpoints.add(ep)
         chosen.append(row)
         if len(chosen) >= limit:
             break

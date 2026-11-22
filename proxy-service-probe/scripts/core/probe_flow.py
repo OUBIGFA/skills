@@ -28,7 +28,8 @@ from .ai_probe import probe_all_ai
 from .egress_geo import (FOCUS_FAST_DIRECT_REGIONS, FOCUS_HIGH_QUALITY_REGIONS, flag_emoji,
                          is_ip_region_inconsistent, probe_egress, probe_geolocation)
 from .key_evaluator import is_front_capable, is_landing_role, pick_front_nodes, rank_front_candidates, select_key_nodes
-from .liveness import MAX_CHAIN_FRONTS, check_alive, check_alive_via_fronts, pick_chain_fronts, rank_chain_fronts
+from .liveness import (DIRECT_TIMEOUT, MAX_CHAIN_FRONTS, RECHECK_DIRECT_TIMEOUT,
+                       check_alive, check_alive_via_fronts, pick_chain_fronts, rank_chain_fronts)
 from .media_probe import probe_all_media
 from .mihomo_runner import direct_listener
 from .pipeline import SERVICE, SPEED, DualLineScheduler, Job
@@ -42,7 +43,7 @@ from .tagger import tag_and_rename_nodes
 from .traffic_monitor import TrafficMonitor, assess_contention
 from .youtube_probe import probe_youtube
 
-CHECKPOINT_VERSION = 2
+CHECKPOINT_VERSION = 3
 CHECKPOINT_INTERVAL = 5.0
 # 第二轮直连复测的并发 (首轮高并发下 UDP 类节点可能被误伤，复测压低并发)
 RECHECK_WORKERS = 4
@@ -690,7 +691,8 @@ class ProbeRun:
         state = {row["idx"]: {} for row in dead}
         with ThreadPoolExecutor(max_workers=RECHECK_WORKERS) as recheck_pool, \
                 ThreadPoolExecutor(max_workers=max(1, self.args.alive_workers)) as chain_pool:
-            futures = {recheck_pool.submit(self.probe_direct, self.ports[row["idx"]], **liveness_opts): (row, "direct") for row in dead}
+            recheck_opts = {**liveness_opts, "timeout": RECHECK_DIRECT_TIMEOUT}
+            futures = {recheck_pool.submit(self.probe_direct, self.ports[row["idx"]], **recheck_opts): (row, "direct") for row in dead}
             if self.chain_enabled:
                 futures.update({chain_pool.submit(via_fronts, row): (row, "chain") for row in dead})
             for future in as_completed(futures):
@@ -708,14 +710,16 @@ class ProbeRun:
             row["liveness"] = recheck
             self.conclude_direct(row, note=" (首轮未通，低并发复测通过)")
             return
+        # 无论输入是否声明 _Lnd/dialer-proxy，一律等待低并发直连复测结论后才判为落地，杜绝前置抢跑误杀直连
+        if recheck is None:
+            return
         best = chain[0] if chain else None
-        declared_landing = is_landing_role(row["proxy"])
-        if best is not None and (declared_landing or recheck is not None):
+        if best is not None:
             self.conclude_front(row, best, chain[1], plan)
             return
         chain_pending = self.chain_enabled and chain is None
-        if recheck is None or chain_pending:
-            return  # 另一路尚未出结论
+        if chain_pending:
+            return  # 前置探测尚未出结论
         row["liveness"]["recheck"] = recheck
         if chain is not None:
             row["chain_liveness"] = {self.front_label(f): res for f, res in chain[1].items()}
@@ -761,7 +765,7 @@ class ProbeRun:
             return
         self.sched.wait_until(lambda s: s.pending(SPEED, lambda job: job.tag == "direct") == 0)
         candidates = [r for r in self.rows if r.get("path") == "direct" and r.get("speed_final")
-                      and not r.get("is_landing") and is_front_capable(r["proxy"])
+                      and not r.get("is_landing") and is_front_capable(r["proxy"], row=r)
                       and not r.get("service_drop") and not r.get("speed_drop")]
         # 测速可能先于服务线取得出口；没有出口证据不能选前置，也不能提前误报“无合格前置”。
         self.sched.wait_until(lambda s: all(r.get("exit_ip") or r.get("service_done") for r in candidates)
@@ -799,13 +803,58 @@ class ProbeRun:
             row["speed_front_queue"] = queue[1:]
             self.sched.add(SPEED, self.speed_job(row, front_idx=queue[0]))
 
+    def confirm_direct_key_candidates(self):
+        """
+        汇总评 Key 前对具备前置资格且测速达标的直连候选做最终物理直连复核，
+        剔除仅在初测瞬间连通、长跑后已失效或高丢包的不稳定节点。
+        """
+        candidates = [
+            r for r in self.rows
+            if r.get("alive") and r.get("path") == "direct" and not r.get("is_landing")
+            and not r.get("service_drop") and not r.get("speed_drop")
+            and r.get("is_fast") and is_front_capable(r["proxy"], row=r)
+            and r["idx"] in self.ports
+        ]
+        if not candidates:
+            return
+        self.log(f"Key 直连候选最终物理直连复核: {len(candidates)} 个...")
+
+        def check_one(row):
+            return row, self.probe_direct(
+                self.ports[row["idx"]],
+                samples=4,
+                max_loss_rate=self.max_loss_rate,
+                timeout=DIRECT_TIMEOUT,
+            )
+
+        with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+            for row, res in pool.map(check_one, candidates):
+                row["direct_recheck"] = res
+                prev_loss = row.get("loss_rate")
+                recheck_loss = res.get("loss_rate")
+                if recheck_loss is not None:
+                    row["loss_rate"] = max(prev_loss, recheck_loss) if prev_loss is not None else recheck_loss
+                if not res.get("alive") or (recheck_loss is not None and recheck_loss >= self.key_max_loss_rate):
+                    row["direct_unstable"] = True
+                    self.log(f"[直连复核✗] {self.node_label(row)}: {res.get('reason')} (取消 Key 前置资格)")
+
     # ---- 主流程 ----
     def execute(self):
         args = self.args
         restored = self.checkpoint.load()
         for idx, saved in restored.items():
             if 0 <= idx < len(self.rows) and saved.get("orig_name") == self.rows[idx]["orig_name"]:
-                saved["proxy"] = self.rows[idx]["proxy"]
+                proxy = self.rows[idx]["proxy"]
+                saved["proxy"] = proxy
+                if isinstance(proxy, dict):
+                    if saved.get("path") == "direct" or saved.get("is_landing") is False:
+                        proxy["_is_landing"] = False
+                        proxy["path"] = "direct"
+                        proxy.pop("dialer-proxy", None)
+                        proxy.pop("detour", None)
+                    elif saved.get("path") == "front" or saved.get("is_landing") is True:
+                        proxy["_is_landing"] = True
+                        proxy["path"] = "front"
                 self.rows[idx] = saved
         pending = [r for r in self.rows[args.start_index:] if not r.get("liveness_done")
                    or (r.get("alive") and not self.row_done(r))]
@@ -836,6 +885,8 @@ class ProbeRun:
                 self.sched.close_producer(SPEED)
             self.sched.join()
             self.mark("lines_done")
+            if args.speed_test:
+                self.confirm_direct_key_candidates()
             self.runner_ips()
         self.checkpoint.record(None, force=True)
 
@@ -904,7 +955,7 @@ class ProbeRun:
             if args.speed_test:
                 fronts, kind = pick_front_nodes(directs, FRONT_FALLBACK_TIER)
             else:
-                fronts, kind = [r for r in directs if not r.get("is_landing") and is_front_capable(r["proxy"])], None
+                fronts, kind = [r for r in directs if not r.get("is_landing") and is_front_capable(r["proxy"], row=r)], None
             front_ids = {r["idx"] for r in fronts}
             for row in [r for r in results if r.get("path") == "front"]:
                 # 最终前置池必须包含至少一条本轮真正验证过的链路；不能把已淘汰的测试前置偷偷换成未验证的 HTTP/DIRECT。
@@ -1036,7 +1087,7 @@ def dry_run(args, proxies, export):
     has_key = False
     for idx, p in enumerate(proxies):
         is_lnd = is_landing_role(p)
-        is_key_node = bool(args.speed_test and not is_lnd and not has_key)
+        is_key_node = bool(args.speed_test and not is_lnd and is_front_capable(p) and not has_key)
         if is_key_node:
             has_key = True
         is_fast_node = bool(args.speed_test and not is_key_node and idx < 3)

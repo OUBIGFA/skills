@@ -167,6 +167,38 @@ class MergerTests(unittest.TestCase):
             proxy_names = [p["name"] for p in updated_data["proxies"]]
             self.assertEqual(proxy_names, ["🇭🇰 香港_1", "🇭🇰 ❇️香港_2_NF", "🇺🇸 美国_1"])
 
+    def test_merge_into_target_file_clash_yaml_preview_does_not_write_or_crash(self):
+        """测试 Clash YAML 在 apply=False 预览模式下正常工作，不触发 NameError 且不修改目标文件。"""
+        import yaml
+        from core.merger import merge_into_target_file
+        from core.renderer import BUNDLED_TEMPLATE, read_template_text
+
+        with tempfile.TemporaryDirectory() as td:
+            base_file = os.path.join(td, "target_base.yaml")
+            _, _, data = read_template_text(BUNDLED_TEMPLATE)
+            data["proxies"] = [
+                {"name": "🇭🇰 香港_1", "type": "vmess", "server": "1.1.1.1", "port": 443, "uuid": "u1"},
+            ]
+            with open(base_file, "w", encoding="utf-8") as f:
+                yaml.dump(data, f, allow_unicode=True)
+
+            new_nodes = [
+                {"name": "🇭🇰 ❇️香港_1_NF", "type": "vless", "server": "1.1.1.2", "port": 443, "uuid": "u2"},
+            ]
+            dest_path, stats = merge_into_target_file(
+                target_path=base_file,
+                new_nodes_or_file=new_nodes,
+                insert_mode=False,
+                apply=False,
+            )
+            self.assertEqual(dest_path, os.path.abspath(base_file))
+            self.assertIsNone(stats["backup_path"])
+            self.assertEqual(stats["added_count"], 1)
+            self.assertEqual(stats["total_count"], 2)
+            with open(base_file, "r", encoding="utf-8") as f:
+                unchanged = yaml.safe_load(f)
+            self.assertEqual(len(unchanged["proxies"]), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

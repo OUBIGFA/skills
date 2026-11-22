@@ -79,6 +79,15 @@ class TestRunnerBaseline(unittest.TestCase):
                 ExitStack() as stack, self.assertRaisesRegex(RuntimeError, "拒绝改走"):
             module.start_physical_relay(stack, Namespace(iface="WLAN"), "kernel")
 
+    def test_singbox_relay_fails_closed_when_tun_active_without_physical_iface(self):
+        module = importlib.import_module("probe_singbox")
+        with patch("core.mihomo_runner.sys.platform", "win32"), \
+                patch.object(module.sys, "platform", "win32"), \
+                patch.object(module, "detect_physical_interface", return_value=None), \
+                patch.object(module, "detect_active_tun", return_value=True), \
+                ExitStack() as stack, self.assertRaisesRegex(RuntimeError, "活跃 TUN"):
+            module.start_physical_relay(stack, Namespace(iface=None), "kernel")
+
     def test_node_in_use_by_local_client_is_tested_not_eliminated(self):
         # 两条流水线共用同一基线逻辑，mihomo 与 sing-box 入口都不能误删本机正在使用的节点
         node = {"name": "🇺🇸 ❇️♥️美国_11_D+", "type": "vless", "server": "1.2.3.4", "port": 443,
@@ -102,6 +111,7 @@ class TestRunnerBaseline(unittest.TestCase):
                     module = importlib.import_module("probe_services")
                     with patch.object(module, "load_proxies", return_value=[dict(node)]), \
                             patch.object(module, "find_mihomo_bin", return_value="kernel"), \
+                            patch.object(module, "resolve_physical_interface", return_value=None), \
                             patch("core.mihomo_runner.start_node_group", listeners):
                         self.assertEqual(module.main(["--input", "dummy", *argv]), 0)
                 else:

@@ -181,14 +181,34 @@ class FakeResponse:
 
 
 class TestLiveness(unittest.TestCase):
-    def fake_get(self, outcomes, calls):
+    def fake_get(self, outcomes, calls, headers_log=None):
         def get(session, url, **kwargs):
             calls.append(url)
+            if headers_log is not None:
+                headers_log.append(dict(kwargs.get("headers") or {}))
             outcome = outcomes.pop(0)
             if isinstance(outcome, Exception):
                 raise outcome
             return FakeResponse(outcome)
         return get
+
+    def test_liveness_uses_connection_close_header(self):
+        calls, headers_log = [], []
+        with patch.object(requests.Session, "get", self.fake_get([204, 204], calls, headers_log)):
+            result = liveness.check_alive("http://p", samples=2, pause=0)
+        self.assertTrue(result["alive"])
+        self.assertTrue(all(h.get("Connection") == "close" for h in headers_log))
+
+        # 10 次采样 (3 端点): 第 1 轮 (0..2) 与第 3 轮以后 (6..9) 强制关闭新建，第 2 轮 (3..5) 保活供第 3 轮测 1-RTT
+        calls10, headers10 = [], []
+        with patch.object(requests.Session, "get", self.fake_get([204] * 10, calls10, headers10)):
+            res10 = liveness.check_alive("http://p", samples=10, pause=0)
+        self.assertTrue(res10["alive"])
+        self.assertEqual(len(headers10), 10)
+        for i in (0, 1, 2, 6, 7, 8, 9):
+            self.assertEqual(headers10[i].get("Connection"), "close", f"sample {i}")
+        for i in (3, 4, 5):
+            self.assertNotIn("Connection", headers10[i], f"sample {i}")
 
     def test_fast_fail_after_consecutive_failures(self):
         calls = []
@@ -252,14 +272,21 @@ class TestLiveness(unittest.TestCase):
 
     def test_chain_fronts_dedupe_servers_and_prefer_udp_for_udp_nodes(self):
         def row(name, server, latency, proto="trojan", udp=False, **extra):
-            proxy = {"name": name, "type": proto, "server": server, "port": 443, "udp": udp, **extra}
+            proxy = {"name": name, "type": proto, "server": server, "port": extra.pop("port", 443), "udp": udp, **extra}
             return {"proxy": proxy, "liveness": {"latency_ms": latency}}
-        rows = [row("a", "s1", 30), row("a-dup", "s1", 20), row("b", "s2", 40, udp=True), row("c", "s3", 50, udp=True),
-                row("http", "s4", 10, proto="http"), row("lnd", "s5", 10, **{"dialer-proxy": "x"})]
+        # s1 有多个端口时也只优先占 1 个名额，让不同服务器 s2 / s3 优先入列
+        rows = [row("a", "s1", 30, port=443), row("a-dup", "s1", 20, port=444),
+                row("b", "s2", 40, udp=True), row("c", "s3", 50, udp=True),
+                row("http", "s4", 10, proto="http"), row("lnd", "s5", 10, **{"dialer-proxy": "x"}),
+                row("home", "s6", 5, is_residential=True)]
         tuic = {"name": "t", "type": "tuic"}
         self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(rows, tuic)], ["b", "c", "a-dup"])
         self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(rows, {"type": "trojan"}, limit=2)],
                          ["a-dup", "b"])
+        # 不同服务器不足 limit 时允许同服不同端口补足
+        two_ports = [row("p1", "s1", 10, port=1001), row("p2", "s1", 20, port=1002)]
+        self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(two_ports, {"type": "trojan"}, limit=2)],
+                         ["p1", "p2"])
 
 
 class TestNodeGroupIsolation(unittest.TestCase):
@@ -428,6 +455,7 @@ class FlowHarness(unittest.TestCase):
                              ("core.speed_probe.measure_node_speed", self.fake_measure)):
             stack.enter_context(patch(target, side_effect=fake))
         stack.enter_context(patch("core.probe_flow.probe_runner_baseline", return_value={RUNNER_IP}))
+        stack.enter_context(patch("core.mihomo_runner.resolve_physical_interface", return_value=None))
         stack.enter_context(patch("core.probe_flow.assess_contention",
                                   side_effect=lambda measured, *a, **k: measured.get("contention") or {"contended": False}))
         stack.enter_context(patch("builtins.print"))
@@ -443,6 +471,7 @@ class FlowHarness(unittest.TestCase):
                 stack.enter_context(patch.object(module, "load_proxies",
                                                  return_value=[dict(p) for p in self.NODES]))
                 stack.enter_context(patch.object(module, "find_mihomo_bin", return_value="kernel"))
+                stack.enter_context(patch.object(module, "resolve_physical_interface", return_value=None))
                 stack.enter_context(patch("core.mihomo_runner.start_node_group", self.fake_group))
                 output = Path(temp) / "out.yaml"
                 code = module.main(["--input", "dummy", "--output", str(output), "--report", str(report), *flags])
@@ -794,6 +823,68 @@ class TestFlowResilience(FlowHarness):
                 self.assertTrue(report["test_dimensions"]["browser_shield"])
                 self.assertEqual(report["pipeline"]["service_workers"], 4)
                 self.assertEqual(report["pipeline"]["speed_workers"], 1)
+
+    def test_declared_landing_waits_for_direct_recheck_and_strips_lnd_when_direct_passes(self):
+        self.NODES = [
+            NODES[0],
+            {"name": "🇭🇰 Fast香港_8_Lnd", "type": "vless", "server": "hk1", "port": 443, "dialer-proxy": "🛡️ Front前置"},
+        ]
+        self.SPEED_PLAN = {"jp1": [self.FAST], "hk1": [self.FAST]}
+
+        def is_alive(server, front, attempt):
+            if server == "hk1":
+                if front is not None:
+                    return True  # 第二轮前置更快返回
+                time.sleep(0.08)
+                return attempt > 1  # 首轮失败，第二轮慢速直连复测成功
+            return True
+        self.is_alive = is_alive
+
+        for kernel in self.each_kernel():
+            with self.subTest(kernel=kernel):
+                code, report, exported = self.run_flow(kernel)
+                self.assertEqual(code, 0)
+                hk = next(r for r in report["results"] if r["orig_name"] == "🇭🇰 Fast香港_8_Lnd")
+                self.assertEqual((hk["path"], hk["is_landing"]), ("direct", False))
+                self.assertNotIn("_Lnd", hk["final_name"])
+                self.assertNotIn("dialer-proxy: 🛡️ Front前置", exported["yaml"])
+
+    def test_direct_key_candidate_failing_final_recheck_loses_key(self):
+        self.NODES = [NODES[0], dict(NODES[4], server="sg1")]
+        self.SPEED_PLAN = {"jp1": [self.FAST], "sg1": [self.FAST]}
+
+        def is_alive(server, front, attempt):
+            if server == "jp1" and attempt >= 2:
+                return False  # 初测连通、测速后最终直连复核失败
+            return True
+        self.is_alive = is_alive
+
+        for kernel in self.each_kernel():
+            with self.subTest(kernel=kernel):
+                code, report, _ = self.run_flow(kernel)
+                self.assertEqual(code, 0)
+                by_name = {r["orig_name"]: r for r in report["results"]}
+                self.assertFalse(by_name["🇯🇵 日本_1"]["is_key"])
+                self.assertIn("不稳定", by_name["🇯🇵 日本_1"]["key_reason"])
+                self.assertTrue(by_name["🇸🇬 新加坡_1"]["is_key"])
+
+    def test_checkpoint_resume_strips_stale_dialer_proxy_from_direct_node(self):
+        self.NODES = [
+            NODES[0],
+            {"name": "🇭🇰 香港_2_Lnd", "type": "trojan", "server": "hk1", "port": 443, "dialer-proxy": "🛡️ Front前置"},
+        ]
+        self.SPEED_PLAN = {"jp1": [self.FAST], "hk1": [self.FAST]}
+        self.is_alive = lambda server, front, attempt: True
+        for kernel in self.each_kernel():
+            with self.subTest(kernel=kernel), tempfile.TemporaryDirectory() as temp:
+                ckpt = str(Path(temp) / "ckpt.json")
+                self.run_flow(kernel, ["--checkpoint", ckpt])
+                self.setUp()
+                code, report, exported = self.run_flow(kernel, ["--checkpoint", ckpt])
+                self.assertEqual(code, 0)
+                hk = next(r for r in report["results"] if r["orig_name"] == "🇭🇰 香港_2_Lnd")
+                self.assertEqual((hk["path"], hk["is_landing"]), ("direct", False))
+                self.assertNotIn("dialer-proxy: 🛡️ Front前置", exported["yaml"])
 
 
 if __name__ == "__main__":

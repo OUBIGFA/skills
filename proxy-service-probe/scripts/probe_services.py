@@ -21,7 +21,7 @@ import sys
 import time
 
 from core.parsers import load_proxies
-from core.mihomo_runner import MihomoKernel, find_mihomo_bin
+from core.mihomo_runner import MihomoKernel, find_mihomo_bin, resolve_physical_interface
 from core.probe_flow import add_flow_arguments, dry_run, prepare_run, run_probe
 from core.renderer import export_clash_yaml
 
@@ -83,6 +83,14 @@ def main(argv=None):
     if not mihomo_bin:
         print("错误: 未检测到 Mihomo 内核。请确认系统 PATH 或 _temp/mihomo.exe 存在，或通过 --mihomo 指定。")
         sys.exit(1)
+    if profile_name == "local":
+        try:
+            args.iface = resolve_physical_interface(args.iface)
+        except RuntimeError as err:
+            print(f"错误: {err}")
+            return 2
+        if args.iface:
+            print(f"      物理出网网卡: {args.iface}")
     print(f"      使用 Mihomo 内核: {mihomo_bin}")
     return run_probe(args, profile_name, profile, MihomoKernel(mihomo_bin, args.iface), proxies, export,
                      mihomo_bin=mihomo_bin, started=start_time)

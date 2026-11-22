@@ -11,7 +11,7 @@ Key (优质前置跳板) 节点判定、评分与优选模块 (移植自 freenod
 """
 import math
 
-from .egress_geo import FOCUS_FAST_DIRECT_REGIONS
+from .egress_geo import FOCUS_FAST_DIRECT_REGIONS, valid_reputation_score
 from .speed_probe import DEFAULT_MIN_FLOOR_MBPS, DEFAULT_MIN_STABLE_MBPS, speed_qualified
 
 # 严禁作为前置跳板的协议 (无法胜任落地中转)
@@ -75,21 +75,112 @@ def is_landing_role(proxy):
     )
 
 
+def _norm_server_host(proxy):
+    return str((proxy or {}).get("server") or "").strip().lower().rstrip(".")
+
+
+def is_warp_wrapped(proxy, row=None):
+    """判定节点是否为 WARP 套壳出口。"""
+    p = proxy if isinstance(proxy, dict) else {}
+    r = row if isinstance(row, dict) else {}
+    name = str(p.get("name") or p.get("tag") or r.get("final_name") or "")
+    shield_det = r.get("shield_details") or p.get("_shield_details") or {}
+    waf_eval = shield_det.get("waf_evaluation") or {}
+    return bool(
+        r.get("is_warp")
+        or p.get("_is_warp")
+        or p.get("is_warp")
+        or shield_det.get("is_warp_wrapped")
+        or waf_eval.get("is_warp_wrapped")
+        or "[⚡WARP]" in name
+    )
+
+
+def _has_geo_poison(proxy, row=None):
+    p = proxy if isinstance(proxy, dict) else {}
+    r = row if isinstance(row, dict) else {}
+    name = str(p.get("name") or p.get("tag") or r.get("final_name") or "")
+    geo_dec = r.get("geo_decision") or p.get("_geo_decision") or {}
+    poison_tag = str(geo_dec.get("poison_tag") or "").replace("[⚡WARP]", "")
+    return bool(poison_tag or "_⚠️" in name)
+
+
+def is_true_residential(proxy, ip_reputation=None, ip_info=None, row=None):
+    """
+    判定节点是否为真家宽 (🏠) 节点（必须在 tag_and_rename_nodes 执行前也能从 ip_reputation 准确识别）。
+    真家宽专作高纯净终端出口，一律排除在 Key 前置跳板评选之外；
+    注意: 商用双 ISP (Level 2) 或因低信誉/WARP/地理污染降级为 _ISP 的节点不是 🏠，可正常参评。
+    """
+    p = proxy if isinstance(proxy, dict) else {}
+    r = row if isinstance(row, dict) else {}
+    name = str(p.get("name") or p.get("tag") or r.get("final_name") or "")
+
+    if is_warp_wrapped(p, r) or _has_geo_poison(p, r):
+        return False
+
+    # 显式布尔标记或既有规范 🏠 徽章
+    if r.get("is_residential") is False or p.get("_is_residential") is False or p.get("is_residential") is False:
+        return False
+    if r.get("is_residential") is True or p.get("_is_residential") is True or p.get("is_residential") is True:
+        return True
+    if "🏠" in name:
+        return True
+
+    rep = ip_reputation or r.get("ip_reputation") or p.get("_ip_reputation") or {}
+    info = ip_info or r.get("ip_info") or p.get("_ip_info") or {}
+    res_level = (
+        r.get("residential_level")
+        or info.get("residential_level")
+        or rep.get("residential_level")
+        or (rep.get("details") or {}).get("residential_level")
+    )
+    if res_level == "Level 1: True Residential":
+        sc = valid_reputation_score(rep.get("score"))
+        if rep.get("status") == "observed" and sc is not None and sc < 80:
+            return False
+        # 检查是否有 cf-mitigated 硬拦截（硬拦截节点在 tagger 中会剥夺 🏠 降为 _ISP）
+        shield_det = r.get("shield_details") or p.get("_shield_details") or {}
+        waf_eval = shield_det.get("waf_evaluation") or {}
+        has_cf_mitigated = bool(
+            r.get("any_cf_mitigated")
+            or p.get("_any_cf_mitigated")
+            or shield_det.get("any_cf_mitigated")
+            or waf_eval.get("any_cf_mitigated")
+            or any(item.get("cf_mitigated") for item in (waf_eval.get("probes") or {}).values())
+        )
+        if has_cf_mitigated:
+            return False
+        return True
+    return False
+
+
 def evaluate_key_node(proxy, speed_result=None, egress_result=None, delay=None,
                       min_stable_mbps=DEFAULT_MIN_STABLE_MBPS, min_floor_mbps=DEFAULT_MIN_FLOOR_MBPS,
-                      is_landing=False, loss_rate=None, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE):
+                      is_landing=False, loss_rate=None, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE,
+                      ip_reputation=None, ip_info=None, direct_unstable=False, is_warp=None):
     """
     对单个节点进行 Key 前置跳板资格判定与综合打分。
     is_landing: 流水线实测的落地角色 (直连不通、经前置才连通)；这类节点名称与配置里未必带落地标记，同样不能作前置。
     loss_rate: 测活阶段测得的丢包率 (%)，>= max_loss_rate (默认 20%) 严禁充当前置跳板。
     返回: (eligible: bool, score: float, reason: str)
     """
-    if is_landing or is_landing_role(proxy) or "🏠" in proxy.get("name", "") or proxy.get("is_residential"):
+    row_ctx = egress_result if isinstance(egress_result, dict) else {}
+    if is_landing or is_landing_role(proxy):
         return False, 0.0, "落地节点不能作为前置跳板"
+
+    if is_true_residential(proxy, ip_reputation=ip_reputation, ip_info=ip_info, row=row_ctx):
+        return False, 0.0, "真家宽节点专作高纯净出口，不作为前置跳板"
+
+    if direct_unstable or row_ctx.get("direct_unstable"):
+        return False, 0.0, "直连复核未通过(链路不稳定)"
 
     proto = (proxy.get("type") or "").strip().lower()
     if not is_key_protocol_allowed(proxy):
         return False, 0.0, f"{proto.upper()}协议不支持作前置跳板"
+
+    warp = is_warp if is_warp is not None else is_warp_wrapped(proxy, row_ctx)
+    if warp:
+        return False, 0.0, "WARP套壳节点不支持作前置跳板"
 
     # 出口核验
     if egress_result:
@@ -140,14 +231,19 @@ def evaluate_key_node(proxy, speed_result=None, egress_result=None, delay=None,
     if loss_rate is not None and max_loss_rate > 0:
         score += 5.0 * max(0.0, min(1.0, 1.0 - (loss_rate / max_loss_rate)))
 
+    # 6. 送中/地理污染轻微降权 (-2.0)，相近性能下优先干净出口
+    if _has_geo_poison(proxy, row_ctx):
+        score -= 2.0
+
     score = round(score, 1)
     return True, score, "ok"
 
 
 def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DEFAULT_MIN_STABLE_MBPS,
-                     min_floor_mbps=DEFAULT_MIN_FLOOR_MBPS, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE):
+                     min_floor_mbps=DEFAULT_MIN_FLOOR_MBPS, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE,
+                     per_server_cap=2):
     """
-    从一组检测结果中优选 Key 节点，并根据国家配额进行分配。
+    从一组检测结果中优选 Key 节点，并根据国家配额与服务器多样性配额进行分配。
     results 列表中每个 dict 应包含:
       - proxy: 节点字典
       - speed_result: 持续测速结果
@@ -168,7 +264,11 @@ def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DE
             min_floor_mbps=min_floor_mbps,
             is_landing=bool(r.get("is_landing")),
             loss_rate=loss_val,
-            max_loss_rate=max_loss_rate
+            max_loss_rate=max_loss_rate,
+            ip_reputation=r.get("ip_reputation"),
+            ip_info=r.get("ip_info"),
+            direct_unstable=bool(r.get("direct_unstable")),
+            is_warp=r.get("is_warp"),
         )
         r["is_key"] = False
         p["_is_key"] = False
@@ -189,6 +289,24 @@ def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DE
 
     chosen = []
     country_counts = {}
+    server_counts = {}
+    cc_server_counts = {}
+    deferred = []
+
+    def _accept(r):
+        cc = r.get("cc") or r["proxy"].get("_country_code") or "UNK"
+        srv = _norm_server_host(r["proxy"])
+        country_counts[cc] = country_counts.get(cc, 0) + 1
+        if srv:
+            server_counts[srv] = server_counts.get(srv, 0) + 1
+            cc_server_counts[(cc, srv)] = cc_server_counts.get((cc, srv), 0) + 1
+        r["is_key"] = True
+        r["key_reason"] = "ok"
+        p = r["proxy"]
+        p["_is_key"] = True
+        p["_key_score"] = r["key_score"]
+        chosen.append(r)
+
     for r in candidates:
         if len(chosen) >= max_keys:
             r["key_reason"] = "总量配额已满"
@@ -197,19 +315,36 @@ def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DE
         if country_counts.get(cc, 0) >= per_country_cap:
             r["key_reason"] = f"国家 {cc} 配额已满"
             continue
-        country_counts[cc] = country_counts.get(cc, 0) + 1
-        r["is_key"] = True
-        p = r["proxy"]
-        p["_is_key"] = True
-        p["_key_score"] = r["key_score"]
-        chosen.append(r)
+        srv = _norm_server_host(r["proxy"])
+        if srv and per_server_cap and (cc_server_counts.get((cc, srv), 0) >= 1 or server_counts.get(srv, 0) >= per_server_cap):
+            r["key_reason"] = f"同服务器 {srv} 配额已满"
+            deferred.append(r)
+            continue
+        _accept(r)
+
+    # 若受服务器多样性限制后名额仍未满，按评分从 deferred 中补齐，仍遵守总量与单国上限
+    for r in deferred:
+        if len(chosen) >= max_keys:
+            if r.get("key_reason", "").startswith("同服务器"):
+                r["key_reason"] = "总量配额已满"
+            continue
+        cc = r.get("cc") or r["proxy"].get("_country_code") or "UNK"
+        if country_counts.get(cc, 0) >= per_country_cap:
+            r["key_reason"] = f"国家 {cc} 配额已满"
+            continue
+        _accept(r)
 
     return chosen
 
 
-def is_front_capable(proxy):
-    """协议与角色上可以充当前置跳板 (不看测速)，用于决定是否需要为其判出备用前置档。"""
-    return not is_landing_role(proxy) and is_key_protocol_allowed(proxy)
+def is_front_capable(proxy, row=None):
+    """协议、角色与纯净要求上可以充当前置跳板 (不看测速)，排除落地、禁入协议、真家宽与 WARP。"""
+    return (
+        not is_landing_role(proxy)
+        and is_key_protocol_allowed(proxy)
+        and not is_true_residential(proxy, row=row)
+        and not is_warp_wrapped(proxy, row=row)
+    )
 
 
 def rank_front_candidates(results, min_stable_mbps, min_floor_mbps, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE):
@@ -220,7 +355,9 @@ def rank_front_candidates(results, min_stable_mbps, min_floor_mbps, max_loss_rat
         eligible, score, _ = evaluate_key_node(
             proxy=r["proxy"], speed_result=r.get("speed_result"), egress_result=r.get("egress_result") or r,
             delay=r.get("delay"), min_stable_mbps=min_stable_mbps, min_floor_mbps=min_floor_mbps,
-            is_landing=bool(r.get("is_landing")), loss_rate=loss_val, max_loss_rate=max_loss_rate)
+            is_landing=bool(r.get("is_landing")), loss_rate=loss_val, max_loss_rate=max_loss_rate,
+            ip_reputation=r.get("ip_reputation"), ip_info=r.get("ip_info"),
+            direct_unstable=bool(r.get("direct_unstable")), is_warp=r.get("is_warp"))
         if eligible:
             ranked.append((score, float((r.get("speed_result") or {}).get("stable_mbps") or 0.0), r))
     ranked.sort(key=lambda item: (-item[0], -item[1]))

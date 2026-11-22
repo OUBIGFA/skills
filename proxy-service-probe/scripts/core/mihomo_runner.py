@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """Mihomo 内核定位、临时监听生成与生命周期管理 (包含多客户端防冲突与物理网卡防 TUN 劫持)。"""
+import ctypes
+import ctypes.wintypes as wt
 import os
 import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,6 +23,60 @@ BLACKLIST_PORTS = frozenset({
 })
 
 SKILL_CORE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "core")
+
+_VIRTUAL_IFACE_RE = re.compile(
+    r'TUN|Wintun|Virtual|TAP|Sing-box|Karing|Clash|Mihomo|Tailscale|WireGuard|'
+    r'ZeroTier|VPN|Loopback|vEthernet|Hyper-V|VMware|VirtualBox|WSL|Docker|Npcap',
+    re.IGNORECASE
+)
+_TUN_IFACE_RE = re.compile(
+    r'TUN|Wintun|Karing|Clash|Mihomo|Sing-box|WireGuard|Tailscale|ZeroTier',
+    re.IGNORECASE
+)
+_PHYSICAL_IF_TYPES = frozenset({6, 71})  # IF_TYPE_ETHERNET_CSMACD (6), IF_TYPE_IEEE80211 (71)
+_TUN_IF_TYPES = frozenset({53, 131})      # IF_TYPE_PROP_VIRTUAL (53), IF_TYPE_TUNNEL (131)
+_WIN32_IFACE_CACHE = None
+
+
+class _MIB_IPFORWARDROW(ctypes.Structure):
+    _fields_ = [
+        ("dwForwardDest", wt.DWORD),
+        ("dwForwardMask", wt.DWORD),
+        ("dwForwardPolicy", wt.DWORD),
+        ("dwForwardNextHop", wt.DWORD),
+        ("dwForwardIfIndex", wt.DWORD),
+        ("dwForwardType", wt.DWORD),
+        ("dwForwardProto", wt.DWORD),
+        ("dwForwardAge", wt.DWORD),
+        ("dwForwardNextHopAS", wt.DWORD),
+        ("dwForwardMetric1", wt.DWORD),
+        ("dwForwardMetric2", wt.DWORD),
+        ("dwForwardMetric3", wt.DWORD),
+        ("dwForwardMetric4", wt.DWORD),
+        ("dwForwardMetric5", wt.DWORD),
+    ]
+
+
+class _IP_ADAPTER_ADDRESSES_PREFIX(ctypes.Structure):
+    _fields_ = [
+        ("Length", wt.ULONG),
+        ("IfIndex", wt.DWORD),
+        ("Next", ctypes.c_void_p),
+        ("AdapterName", ctypes.c_char_p),
+        ("FirstUnicastAddress", ctypes.c_void_p),
+        ("FirstAnycastAddress", ctypes.c_void_p),
+        ("FirstMulticastAddress", ctypes.c_void_p),
+        ("FirstDnsServerAddress", ctypes.c_void_p),
+        ("DnsSuffix", wt.LPWSTR),
+        ("Description", wt.LPWSTR),
+        ("FriendlyName", wt.LPWSTR),
+        ("PhysicalAddress", ctypes.c_ubyte * 8),
+        ("PhysicalAddressLength", wt.DWORD),
+        ("Flags", wt.DWORD),
+        ("Mtu", wt.DWORD),
+        ("IfType", wt.DWORD),
+        ("OperStatus", wt.DWORD),
+    ]
 
 
 def find_mihomo_bin(custom_path=None):
@@ -65,11 +122,125 @@ def get_free_port(avoid_ports=None):
     return port
 
 
-def detect_physical_interface():
+def clear_physical_interface_cache():
+    """清理 Windows 自动探测物理网卡的模块级缓存（供测试或网络变更后调用）。"""
+    global _WIN32_IFACE_CACHE
+    _WIN32_IFACE_CACHE = None
+
+
+def _win32_network_topology():
+    """
+    通过 Win32 iphlpapi.dll (GetIpForwardTable + GetAdaptersAddresses) 读取当前活跃网卡与默认路由 (< 20ms)。
+    返回 (physical_iface_name_or_None, has_active_tun) 或在 API 失败时返回 None。
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+
+        # 1. 查询 IPv4 路由表，识别 0.0.0.0/0 物理默认网关路由与 0.0.0.0/1 + 128.0.0.0/1 TUN 分流路由
+        fsize = wt.DWORD(0)
+        iphlpapi.GetIpForwardTable(None, ctypes.byref(fsize), False)
+        if fsize.value <= 4:
+            return None
+        fbuf = ctypes.create_string_buffer(fsize.value)
+        if iphlpapi.GetIpForwardTable(fbuf, ctypes.byref(fsize), False) != 0:
+            return None
+        num_routes = struct.unpack_from("<I", fbuf.raw, 0)[0]
+        row_size = ctypes.sizeof(_MIB_IPFORWARDROW)
+        default_route_metrics = {}
+        tun_route_ifaces = set()
+        for idx in range(num_routes):
+            offset = 4 + idx * row_size
+            if offset + row_size > len(fbuf.raw):
+                break
+            row = _MIB_IPFORWARDROW.from_buffer_copy(fbuf.raw, offset)
+            if row.dwForwardDest == 0 and row.dwForwardMask == 0 and row.dwForwardNextHop != 0:
+                cur = default_route_metrics.get(row.dwForwardIfIndex)
+                if cur is None or row.dwForwardMetric1 < cur:
+                    default_route_metrics[row.dwForwardIfIndex] = row.dwForwardMetric1
+            elif (row.dwForwardDest == 0 and row.dwForwardMask == 128) or (
+                    row.dwForwardDest == 128 and row.dwForwardMask == 128):
+                # 0.0.0.0/1 或 128.0.0.0/1 (网络字节序 128.0.0.0 小端=128)
+                tun_route_ifaces.add(row.dwForwardIfIndex)
+
+        # 2. 枚举 UP 状态适配器 (AF_INET=2, GAA_FLAG_INCLUDE_GATEWAYS=0x80)
+        asize = wt.ULONG(0)
+        iphlpapi.GetAdaptersAddresses(2, 0x0080, None, None, ctypes.byref(asize))
+        if asize.value <= 0:
+            return None
+        abuf = ctypes.create_string_buffer(asize.value)
+        if iphlpapi.GetAdaptersAddresses(2, 0x0080, None, abuf, ctypes.byref(asize)) != 0:
+            return None
+
+        up_adapters = []
+        ptr = ctypes.addressof(abuf)
+        while ptr:
+            aa = _IP_ADAPTER_ADDRESSES_PREFIX.from_address(ptr)
+            if aa.OperStatus == 1:
+                up_adapters.append((
+                    int(aa.IfIndex),
+                    (aa.FriendlyName or "").strip(),
+                    (aa.Description or "").strip(),
+                    int(aa.IfType),
+                    int(aa.PhysicalAddressLength),
+                ))
+            ptr = aa.Next
+
+        has_tun = bool(tun_route_ifaces) or any(
+            if_type in _TUN_IF_TYPES or _TUN_IFACE_RE.search(fname) or _TUN_IFACE_RE.search(desc)
+            for _, fname, desc, if_type, _ in up_adapters
+        )
+
+        physical_candidates = []
+        for if_index, fname, desc, if_type, mac_len in up_adapters:
+            if not fname:
+                continue
+            if if_type not in _PHYSICAL_IF_TYPES or mac_len <= 0:
+                continue
+            if if_index in tun_route_ifaces:
+                continue
+            if _VIRTUAL_IFACE_RE.search(fname) or (desc and _VIRTUAL_IFACE_RE.search(desc)):
+                continue
+            metric = default_route_metrics.get(if_index)
+            physical_candidates.append((0 if metric is not None else 1, metric if metric is not None else 999999, fname))
+
+        if not physical_candidates:
+            return None, has_tun
+        physical_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        return physical_candidates[0][2], has_tun
+    except Exception:
+        return None
+
+
+def detect_active_tun():
+    """检测本机是否存在活跃的 TUN 虚拟网卡或 TUN 劫持分流路由。"""
+    if sys.platform != "win32":
+        return False
+    topo = _win32_network_topology()
+    if topo is not None:
+        return bool(topo[1])
+    try:
+        cmd = [
+            "powershell", "-NoProfile", "-NonInteractive", "-Command",
+            "Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object { \"$($_.Name)|$($_.InterfaceDescription)\" }"
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if _TUN_IFACE_RE.search(line):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def detect_physical_interface(refresh=False):
     """
     自动检测当前联网的物理网卡名称 (例如 WLAN 或 以太网)。
     避开 Karing、Sing-box、Clash 等客户端创建的虚拟 TUN 网卡。
     """
+    global _WIN32_IFACE_CACHE
     env_iface = os.environ.get("FREENODE_TEST_INTERFACE") or os.environ.get("PROXY_PROBE_INTERFACE")
     if env_iface:
         return env_iface.strip()
@@ -77,23 +248,59 @@ def detect_physical_interface():
     if sys.platform != "win32":
         return None
 
+    if not refresh and _WIN32_IFACE_CACHE is not None:
+        return _WIN32_IFACE_CACHE or None
+
+    topo = _win32_network_topology()
+    if topo is not None:
+        if topo[0]:
+            _WIN32_IFACE_CACHE = topo[0]
+            return topo[0]
+        _WIN32_IFACE_CACHE = ""
+        return None
+
     try:
         cmd = [
             "powershell", "-NoProfile", "-NonInteractive", "-Command",
-            "Get-NetAdapter | Where-Object Status -eq 'Up' | Select-Object -ExpandProperty Name"
+            "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface -eq $true } | "
+            "ForEach-Object { \"$($_.Name)|$($_.InterfaceDescription)\" }"
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
         if res.returncode == 0:
             for line in res.stdout.splitlines():
-                name = line.strip()
+                raw = line.strip()
+                if not raw:
+                    continue
+                name, _, desc = raw.partition("|")
+                name, desc = name.strip(), desc.strip()
                 if not name:
                     continue
-                # 排除 TUN / 虚拟网卡特征
-                if not re.search(r'TUN|Virtual|TAP|Sing-box|Karing|Clash|Tailscale|VPN|Loopback|vEthernet', name, re.IGNORECASE):
-                    return name
+                if _VIRTUAL_IFACE_RE.search(name) or (desc and _VIRTUAL_IFACE_RE.search(desc)):
+                    continue
+                _WIN32_IFACE_CACHE = name
+                return name
     except Exception:
         pass
 
+    return None
+
+
+def resolve_physical_interface(explicit_iface=None, fail_on_tun_without_iface=True):
+    """
+    解析并校验本次测试使用的物理网卡。
+    若在 Windows 下检测到活跃 TUN 却无法确定物理网卡，拒绝静默回退走系统路由（否则直连测试会经本机 TUN 泄露，
+    导致不能直连的落地节点被误判为直连）。
+    """
+    if explicit_iface:
+        return str(explicit_iface).strip()
+    iface = detect_physical_interface()
+    if iface:
+        return iface
+    if fail_on_tun_without_iface and sys.platform == "win32" and detect_active_tun():
+        raise RuntimeError(
+            "检测到本机存在活跃 TUN 虚拟网卡，但未能自动识别物理网卡；"
+            "继续测试会导致直连流量走本机 TUN 泄露（误将落地节点判为直连），请通过 --iface 显式指定物理网卡名称（如 --iface WLAN）。"
+        )
     return None
 
 
@@ -157,6 +364,8 @@ def node_listeners(items, anchor_front=None, is_landing=False, iface=None, mihom
         front_proxy = deepcopy(anchor_front)
         front_proxy["name"] = front_name
         front_proxy.pop("dialer-proxy", None)
+        front_proxy.pop("interface-name", None)
+        front_proxy.pop("routing-mark", None)
         proxies_to_load.append(front_proxy)
 
     for idx, (proxy, rest) in enumerate(normalized):
@@ -165,6 +374,8 @@ def node_listeners(items, anchor_front=None, is_landing=False, iface=None, mihom
         proxy_copy = deepcopy(proxy)
         unique_name = f"node_{idx}_{proxy_copy.get('name', 'unnamed')}"
         proxy_copy["name"] = unique_name
+        proxy_copy.pop("interface-name", None)
+        proxy_copy.pop("routing-mark", None)
 
         if is_landing and anchor_front:
             proxy_copy["dialer-proxy"] = front_name
@@ -200,9 +411,18 @@ def _mihomo_config(listeners, proxies, iface):
         "dns": {
             "enable": True,
             "listen": "127.0.0.1:0",
-            "enhanced-mode": "fake-ip",
-            "nameserver": ["https://223.5.5.5/dns-query", "https://1.1.1.1/dns-query"],
-            "default-nameserver": ["223.5.5.5", "119.29.29.29"]
+            "enhanced-mode": "redir-host",
+            "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+            "proxy-server-nameserver": [
+                "https://223.5.5.5/dns-query",
+                "https://223.6.6.6/dns-query",
+                "https://1.1.1.1/dns-query"
+            ],
+            "nameserver": [
+                "https://223.5.5.5/dns-query",
+                "https://223.6.6.6/dns-query",
+                "https://1.1.1.1/dns-query"
+            ]
         },
         "listeners": listeners,
         "proxies": proxies,
@@ -299,12 +519,16 @@ def _listener_config(entries, iface):
         node = deepcopy(proxy)
         node["name"] = f"node_{idx}"
         node.pop("dialer-proxy", None)
+        node.pop("interface-name", None)
+        node.pop("routing-mark", None)
         if front is not None:
             front_id = id(front)
             if front_id not in fronts:
                 front_copy = deepcopy(front)
                 front_copy["name"] = f"front_{len(fronts)}"
                 front_copy.pop("dialer-proxy", None)
+                front_copy.pop("interface-name", None)
+                front_copy.pop("routing-mark", None)
                 fronts[front_id] = front_copy["name"]
                 proxies.append(front_copy)
             node["dialer-proxy"] = fronts[front_id]

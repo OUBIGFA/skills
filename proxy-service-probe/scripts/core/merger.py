@@ -275,9 +275,11 @@ def merge_into_target_file(target_path: str,
     if not is_json:
         # Clash YAML 格式
         if not apply:
-            _, stats = merge_proxies_into_base(
-                base_path=target_abs,
-                additions=additions,
+            _, _, base_data = read_template_text(target_abs)
+            base_proxies = base_data.get("proxies") or []
+            _, stats = merge_clash_proxies(
+                base_proxies,
+                additions,
                 insert_mode=insert_mode,
                 dedup=dedup
             )

@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from .egress_geo import country_name_zh, flag_emoji, valid_reputation_score, is_ip_region_inconsistent, is_google_recognized_us
+from .key_evaluator import is_key_protocol_allowed
 from .renderer import sort_nodes_by_region_and_landing
 
 
@@ -81,6 +82,8 @@ def format_node_name(cc, slot, ai_supported=False, comprehensive_sparkle=False,
         ai_supported = comprehensive_sparkle = is_usai = effective_goai = is_high_quality = is_residential = has_res_suffix = False
     if has_warp:
         comprehensive_sparkle = is_high_quality = is_residential = has_res_suffix = False
+    if is_residential or is_landing or has_warp:
+        is_key = False
     flag = flag_emoji(cc)
     cname = country_name_zh(cc)
 
@@ -275,8 +278,8 @@ def tag_and_rename_nodes(results, resort=False):
             sparkle = bool(ai_sup and groq_pass and orig_has_sparkle and not poison_tag and loss_ok and not is_warp)
 
         # 测速相关：实测以实测为准，未测速继承原 Key / Fast
-        if r.get("speed_result") is not None or r.get("is_key") is True or r.get("is_fast") is True:
-            is_key = bool(r.get("is_key", False) or p.get("_is_key", False))
+        if r.get("speed_result") is not None or r.get("is_key") is not None or r.get("is_fast") is not None:
+            is_key = bool(r.get("is_key", False) if r.get("is_key") is not None else p.get("_is_key", False))
             is_fast = bool((r.get("is_fast", False) or p.get("_is_fast", False)) and not is_key)
         else:
             is_key = bool(orig_has_key)
@@ -439,7 +442,7 @@ def tag_and_rename_nodes(results, resort=False):
         if not res_level and (asn_cand or isp_cand or ptr_cand or ip_flags):
             from .residential_judge import classify_residential
             judged = classify_residential(
-                ip=str(r.get("egress_ip") or ip_info.get("ip") or ""),
+                ip=str(r.get("exit_ip") or r.get("egress_ip") or ip_info.get("ip") or ""),
                 ptr=ptr_cand,
                 asn_raw=asn_cand,
                 isp_name=isp_cand,
@@ -476,6 +479,17 @@ def tag_and_rename_nodes(results, resort=False):
         r["is_residential"] = is_res_hq
         r["has_res_suffix"] = has_res_suf
         r["is_res_candidate"] = is_res_cand or bool(res_level in ("Level 1: True Residential", "Level 2: Commercial Dual-ISP"))
+
+        # 硬约束: 落地节点、🏠 真家宽、WARP 套壳或非前置协议节点绝不允许保留 Key/Free 前缀；
+        # 若此前因未剥离旧标签/实测达标被误标为 Key，剥夺 Key 后若本轮测速达标则保留 Fast。
+        proto_disallowed = bool(p.get("type") and not is_key_protocol_allowed(p))
+        if is_landing or is_res_hq or is_warp or proto_disallowed:
+            if is_key and (r.get("is_fast") or p.get("_is_fast") or (isinstance(r.get("speed_result"), dict) and r["speed_result"].get("verdict") == "qualified")):
+                is_fast = True
+            is_key = False
+            r["is_key"] = False
+            p["_is_key"] = False
+            p.pop("_key_score", None)
 
         # 清除残留于城市/自定义段的原节点家宽名称（不再保留如 HiNet家宽, 双ISP家宽, Seller双ISP 等中缀）
         if city:
@@ -576,7 +590,6 @@ def tag_and_rename_nodes(results, resort=False):
         r["has_res_suffix"] = has_res_suf
         r["comprehensive_sparkle"] = sparkle
         r["is_high_quality"] = is_hq
-        r["is_usai"] = is_usai
         r["is_landing"] = is_landing
 
     # 4. 与导出共用同一排序规则：默认按编号排位；resort 时先定位置再从 1 重新编号

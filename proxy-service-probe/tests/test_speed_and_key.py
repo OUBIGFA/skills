@@ -19,7 +19,15 @@ from core.key_evaluator import (
 )
 from core.tagger import format_node_name, tag_and_rename_nodes, parse_existing_slot
 from core.renderer import build_proxy_groups, render_clash_config
-from core.mihomo_runner import get_free_port, detect_physical_interface, BLACKLIST_PORTS
+from core.mihomo_runner import (
+    BLACKLIST_PORTS,
+    _listener_config,
+    _mihomo_config,
+    clear_physical_interface_cache,
+    detect_physical_interface,
+    get_free_port,
+    resolve_physical_interface,
+)
 
 
 class TestSpeedProbe(unittest.TestCase):
@@ -202,6 +210,76 @@ class TestKeyEvaluator(unittest.TestCase):
         self.assertAlmostEqual(kr_score - us_score, 5.0, places=6)
         self.assertGreater(jp_score, kr_score)
 
+    def test_true_residential_detected_from_ip_reputation_before_tagging(self):
+        speed = {"status": "complete", "verdict": "qualified", "stable_mbps": 35.0, "floor_mbps": 28.0}
+        res_row = {
+            "proxy": {"name": "raw_tw_hinet", "type": "ss", "server": "s1.example", "port": 443},
+            "cc": "TW",
+            "exit_ip": "60.249.4.221",
+            "speed_result": speed,
+            "delay": 45.0,
+            "ip_reputation": {"score": 100, "status": "observed", "residential_level": "Level 1: True Residential"},
+        }
+        normal_row = {
+            "proxy": {"name": "raw_hk_dc", "type": "vless", "server": "s2.example", "port": 443, "tls": True},
+            "cc": "HK",
+            "exit_ip": "143.20.156.72",
+            "speed_result": speed,
+            "delay": 60.0,
+            "ip_reputation": {"score": 90, "status": "observed", "residential_level": "Level 4: Datacenter"},
+        }
+        chosen = select_key_nodes([res_row, normal_row], max_keys=5)
+        self.assertEqual([r["proxy"]["name"] for r in chosen], ["raw_hk_dc"])
+        self.assertFalse(res_row["is_key"])
+        self.assertIn("真家宽", res_row["key_reason"])
+
+        # 商用双 ISP (Level 2) 或低分降级 _ISP 仍可参评 Key
+        isp_row = {
+            "proxy": {"name": "raw_tw_isp", "type": "ss", "server": "s3.example", "port": 443},
+            "cc": "TW",
+            "exit_ip": "60.249.4.222",
+            "speed_result": speed,
+            "delay": 55.0,
+            "ip_reputation": {"score": 70, "status": "observed", "residential_level": "Level 1: True Residential"},
+        }
+        self.assertEqual(len(select_key_nodes([isp_row], max_keys=5)), 1)
+
+    def test_key_rejects_unstable_and_warp_and_enforces_server_diversity(self):
+        speed = {"status": "complete", "verdict": "qualified", "stable_mbps": 30.0, "floor_mbps": 25.0}
+        unstable = {
+            "proxy": {"name": "unstable", "type": "trojan", "server": "u1", "port": 443},
+            "cc": "HK", "exit_ip": "1.1.1.1", "speed_result": speed, "direct_unstable": True,
+        }
+        warp = {
+            "proxy": {"name": "warp", "type": "vless", "tls": True, "server": "w1", "port": 443},
+            "cc": "JP", "exit_ip": "1.1.1.2", "speed_result": speed, "is_warp": True,
+        }
+        same_srv_rows = [
+            {"proxy": {"name": f"hk_{i}", "type": "ss", "server": "shared.example", "port": 1000 + i},
+             "cc": "HK", "exit_ip": f"2.2.2.{i}", "speed_result": speed, "delay": 40.0}
+            for i in range(4)
+        ]
+        other_srv = {
+            "proxy": {"name": "hk_other", "type": "ss", "server": "other.example", "port": 2000},
+            "cc": "HK", "exit_ip": "3.3.3.3", "speed_result": speed, "delay": 50.0,
+        }
+        chosen = select_key_nodes([unstable, warp, *same_srv_rows, other_srv], max_keys=3, per_country_cap=3, per_server_cap=1)
+        self.assertFalse(unstable["is_key"])
+        self.assertIn("不稳定", unstable["key_reason"])
+        self.assertFalse(warp["is_key"])
+        self.assertIn("WARP", warp["key_reason"])
+        chosen_names = [r["proxy"]["name"] for r in chosen]
+        self.assertIn("hk_other", chosen_names)
+        self.assertEqual(len(chosen), 3)  # 第一轮控单服，名额未满自动从 deferred 补齐到 3 个
+
+        # 名额足够由多服务器填满时，共享服务器同国最多只取 1 个
+        extra_srv = {
+            "proxy": {"name": "jp_other", "type": "ss", "server": "jp.example", "port": 2001},
+            "cc": "JP", "exit_ip": "4.4.4.4", "speed_result": speed, "delay": 50.0,
+        }
+        diverse_chosen = select_key_nodes([*same_srv_rows, other_srv, extra_srv], max_keys=3, per_country_cap=3, per_server_cap=1)
+        self.assertEqual({r["proxy"]["server"] for r in diverse_chosen}, {"shared.example", "other.example", "jp.example"})
+
 
 class TestTaggerAndNaming(unittest.TestCase):
     """测试 Key 与 Fast 节点打标规范与重命名"""
@@ -236,6 +314,41 @@ class TestTaggerAndNaming(unittest.TestCase):
         self.assertEqual(parse_existing_slot("🇯🇵 ✨️❇️Key日本_1"), 1)
         self.assertEqual(parse_existing_slot("🇺🇸 ✨️❇️Fast美国_12_USAI"), 12)
         self.assertEqual(parse_existing_slot("🇭🇰 香港_3_Lnd"), 3)
+
+    def test_tagger_enforces_home_landing_http_key_exclusivity_and_explicit_is_key_false(self):
+        rows = [
+            # 1. 真家宽即使原名含 Key 或误带 is_key=True 也绝不打 Key，达标测速保留 Fast
+            {
+                "proxy": {"name": "🇹🇼 Key台湾_1", "type": "ss", "server": "1.1.1.1", "port": 443},
+                "cc": "TW",
+                "is_landing": False,
+                "is_key": True,
+                "is_fast": True,
+                "ip_reputation": {"score": 100, "status": "observed", "residential_level": "Level 1: True Residential"},
+            },
+            # 2. 未测速但原名带 Key 的节点，若是 🏠 家宽 / HTTP / _Lnd 也不得继承 Key
+            {
+                "proxy": {"name": "🇭🇰 Key香港_2", "type": "http", "server": "1.1.1.2", "port": 8080},
+                "cc": "HK",
+                "is_landing": False,
+            },
+            # 3. 显式 is_key=False 时不能回退继承原名 Key
+            {
+                "proxy": {"name": "🇯🇵 Key日本_3", "type": "trojan", "server": "1.1.1.3", "port": 443},
+                "cc": "JP",
+                "is_landing": False,
+                "is_key": False,
+                "is_fast": True,
+            },
+        ]
+        tag_and_rename_nodes(rows, resort=False)
+        by_srv = {r["proxy"]["server"]: r for r in rows}
+        self.assertEqual(by_srv["1.1.1.1"]["final_name"], "🇹🇼 🏠Fast台湾_1")
+        self.assertFalse(by_srv["1.1.1.1"]["is_key"])
+        self.assertEqual(by_srv["1.1.1.2"]["final_name"], "🇭🇰 香港_2")
+        self.assertFalse(by_srv["1.1.1.2"]["is_key"])
+        self.assertEqual(by_srv["1.1.1.3"]["final_name"], "🇯🇵 Fast日本_3")
+        self.assertFalse(by_srv["1.1.1.3"]["is_key"])
 
 
 class TestRendererGroupingSync(unittest.TestCase):
@@ -293,6 +406,18 @@ class TestRendererGroupingSync(unittest.TestCase):
         self.assertNotIn("dialer-proxy", clean_proxies["🇯🇵 ✨️❇️Key日本_1"])
         self.assertNotIn("dialer-proxy", clean_proxies["🇹🇼 🏠台湾_1"])
 
+    def test_renderer_excludes_home_and_http_from_key_and_front_groups(self):
+        proxies = [
+            {"name": "🇹🇼 🏠Key台湾_1", "type": "ss", "server": "1.1.1.1", "port": 443},
+            {"name": "🇭🇰 Key香港_2", "type": "http", "server": "1.1.1.2", "port": 8080},
+            {"name": "🇯🇵 Key日本_1", "type": "trojan", "server": "1.1.1.3", "port": 443},
+        ]
+        cfg = render_clash_config(proxies)
+        groups = {g["name"]: g["proxies"] for g in cfg["proxy-groups"]}
+        self.assertEqual(groups["⚡ Fast自动选择"], ["🇯🇵 Key日本_1"])
+        self.assertNotIn("🇹🇼 🏠Key台湾_1", groups["🛡️ Front前置"])
+        self.assertNotIn("🇭🇰 Key香港_2", groups["🛡️ Front前置"])
+
 
 class TestSafetyAndIsolation(unittest.TestCase):
     """测试端口黑名单避让与物理网卡探测安全机制"""
@@ -307,6 +432,31 @@ class TestSafetyAndIsolation(unittest.TestCase):
         iface = detect_physical_interface()
         if iface:
             self.assertIsInstance(iface, str)
+
+    def test_resolve_physical_interface_fails_closed_when_tun_active(self):
+        from unittest.mock import patch
+        clear_physical_interface_cache()
+        with patch("core.mihomo_runner.sys.platform", "win32"), \
+                patch("core.mihomo_runner.detect_physical_interface", return_value=None), \
+                patch("core.mihomo_runner.detect_active_tun", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "活跃 TUN"):
+                resolve_physical_interface(None)
+            self.assertEqual(resolve_physical_interface("WLAN"), "WLAN")
+
+    def test_mihomo_config_uses_redir_host_and_strips_node_interface_name(self):
+        cfg = _mihomo_config([], [], "WLAN")
+        self.assertEqual(cfg["interface-name"], "WLAN")
+        self.assertEqual(cfg["dns"]["enhanced-mode"], "redir-host")
+        self.assertIn("proxy-server-nameserver", cfg["dns"])
+        for entry in cfg["dns"]["proxy-server-nameserver"] + cfg["dns"]["nameserver"]:
+            self.assertNotIn("doh.pub", entry)
+            self.assertNotIn("dns.alidns.com", entry)
+        lcfg, _ = _listener_config(
+            [(0, {"name": "a", "type": "ss", "server": "1.1.1.1", "port": 443, "interface-name": "BadIf", "routing-mark": 1}, None)],
+            "WLAN",
+        )
+        self.assertNotIn("interface-name", lcfg["proxies"][0])
+        self.assertNotIn("routing-mark", lcfg["proxies"][0])
 
 
 if __name__ == "__main__":

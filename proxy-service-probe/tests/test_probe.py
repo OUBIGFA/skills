@@ -718,7 +718,7 @@ class TestProxyServiceProbe(unittest.TestCase):
 
         mock_proxies = [
             {"name": "🇭🇰 香港_1", "type": "vless", "server": "1.1.1.1", "port": 443},
-            {"name": "🇺🇸 ❇️✨️美国_1_USAI_NF_D+", "type": "vmess", "server": "2.2.2.2", "port": 443},
+            {"name": "🇺🇸 ❇️✨️美国_1_USAI_NF_D+", "type": "vmess", "server": "2.2.2.2", "port": 443, "dialer-proxy": "🛡️ Front前置"},
             {"name": "🇸🇬 ❇️新加坡_1_Lnd", "type": "trojan", "server": "3.3.3.3", "port": 443}
         ]
 
@@ -731,6 +731,14 @@ class TestProxyServiceProbe(unittest.TestCase):
                 self.assertEqual(p.get("dialer-proxy"), "🛡️ Front前置")
             else:
                 self.assertNotIn("dialer-proxy", p)
+
+        # 验证无 dialer-proxy / _Lnd 的直连 _USAI / _GOAI 重载渲染后保持直连不误注入 dialer-proxy
+        direct_usai_cfg = render_clash_config([
+            {"name": "🇺🇸 ❇️美国_1_USAI", "type": "vmess", "server": "2.2.2.2", "port": 443},
+            {"name": "🇲🇽 ❇️墨西哥_1_GOAI", "type": "vmess", "server": "4.4.4.4", "port": 443},
+        ])
+        for p in direct_usai_cfg["proxies"]:
+            self.assertNotIn("dialer-proxy", p)
 
         # 验证必需的核心策略组均已生成
         group_names = {g["name"] for g in cfg["proxy-groups"]}

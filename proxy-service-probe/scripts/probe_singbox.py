@@ -17,7 +17,7 @@ import sys
 import time
 from contextlib import ExitStack
 
-from core.mihomo_runner import detect_physical_interface, direct_listener, find_mihomo_bin
+from core.mihomo_runner import detect_active_tun, detect_physical_interface, direct_listener, find_mihomo_bin
 from core.parsers import parse_singbox_outbound
 from core.sub_filter import get_node_non_long_term_reason
 from core.probe_flow import add_flow_arguments, dry_run, prepare_run, run_probe
@@ -107,6 +107,11 @@ def start_physical_relay(stack, args, mihomo_bin):
     """
     iface = args.iface or detect_physical_interface()
     if not iface:
+        if sys.platform == "win32" and detect_active_tun():
+            raise RuntimeError(
+                "检测到本机存在活跃 TUN 虚拟网卡，但未能自动识别物理网卡；"
+                "拒绝在可能被 TUN 接管的环境下直跑，请通过 --iface 指定物理网卡（如 --iface WLAN）"
+            )
         return None
     try:
         port = stack.enter_context(direct_listener(iface, mihomo_bin))

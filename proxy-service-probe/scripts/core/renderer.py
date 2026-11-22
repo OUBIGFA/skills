@@ -140,7 +140,7 @@ def clean_proxy_dict(proxy):
 
 
 def _is_landing(p):
-    """判定是否为落地节点"""
+    """判定是否为落地节点（与 key_evaluator.is_landing_role 对齐：无 _Lnd 且无 dialer-proxy/detour 的直连 _USAI/_GOAI 不判落地）。"""
     name = p.get("name") or p.get("tag") or ""
     if isinstance(p.get("_is_landing"), bool):
         return p["_is_landing"]
@@ -152,24 +152,28 @@ def _is_landing(p):
         return True
     if re.search(r'(?i)_lnd(?=_|\[|$)', name):
         return True
-    # 规则升级：有 USAI / GOAI / GUI 后缀但不是落地节点而是直连节点的不作为落地，不注入 dialer-proxy，也不沉底
-    if "_USAI" in name or "_GOAI" in name or "_GUI" in name:
-        if p.get("path") == "direct" or p.get("is_landing") is False or p.get("_is_landing") is False:
+    # 规则升级：仅凭 _USAI/_GOAI/_GUI 不判落地；须显式配置 dialer-proxy/detour 或运行时落地标记才视为落地
+    if p.get("dialer-proxy") or p.get("detour"):
+        # 旧 detour 可能残留在 Key / Free 直连节点上，不能借此将前置节点链回自身。
+        is_us = bool(re.search(r"🇺🇸|美国|USA|\bUS\b", name))
+        if p.get("_is_key") is True or re.search(r'(?i)\bkey(?![a-z])', name) or (is_us and re.search(r'(?i)\bfree(?![a-z])', name)):
             return False
         return True
-    # 旧 detour 可能残留在 Key / Free 直连节点上，不能借此将前置节点链回自身。
-    is_us = bool(re.search(r"🇺🇸|美国|USA|\bUS\b", name))
-    if p.get("_is_key") is True or re.search(r'(?i)\bkey(?![a-z])', name) or (is_us and re.search(r'(?i)\bfree(?![a-z])', name)):
-        return False
-    return bool(p.get("dialer-proxy") or p.get("detour"))
+    return False
 
 
 def _is_key(p):
-    """判定是否为 Key / Free 优质前置跳板节点 (直连强加密且测速达标)；落地节点即使带 Key/Free 标记也不作前置，杜绝前置组自环。"""
+    """判定是否为 Key / Free 优质前置跳板节点 (直连强加密且测速达标)；落地、🏠 真家宽、WARP、禁入协议节点绝不作前置。"""
     if _is_landing(p):
         return False
     name = p.get("name") or p.get("tag") or ""
-    if p.get("_is_key") is True or "Key" in name:
+    if "🏠" in name or "[⚡WARP]" in name or p.get("_is_residential") is True or p.get("is_residential") is True:
+        return False
+    if p.get("type"):
+        from .key_evaluator import is_key_protocol_allowed
+        if not is_key_protocol_allowed(p):
+            return False
+    if p.get("_is_key") is True or re.search(r'(?i)\bkey(?![a-z])', name):
         return True
     # 美国节点以 Free 替换 Key，继承 Key 前缀的所有权重与地位
     if re.search(r"🇺🇸|美国|USA|\bUS\b", name) and re.search(r"(?i)\bfree(?![a-z])", name):
@@ -228,7 +232,11 @@ def renumber_node_tag(old_name, slot, is_hq=False, is_iplc=False, is_residential
                 has_res_suf = False
 
     is_us = bool(re.search(r'🇺🇸|美国|USA|\bUS\b', base_old_name))
-    key = bool(re.search(r'(?i)\bkey(?![a-z])', rest) or (is_us and re.search(r'(?i)\bfree(?![a-z])', rest)))
+    has_lnd_tag = bool(re.search(r'(?i)_lnd(?=_|$)', base_old_name))
+    key = bool(
+        not has_res and not has_warp and not has_lnd_tag
+        and (re.search(r'(?i)\bkey(?![a-z])', rest) or (is_us and re.search(r'(?i)\bfree(?![a-z])', rest)))
+    )
     fast = bool(re.search(r'(?i)\bfast(?![a-z])', rest))
     has_usai = bool(is_us and (re.search(r'(?i)(?:^|_)usai(?=_|$)', base_old_name) or (ai and re.search(r'(?i)(?:^|_)(?:goai|gui)(?=_|$)', base_old_name))))
 
@@ -357,7 +365,11 @@ def sort_nodes_by_region_and_landing(items, resort=False):
                     return False
                 if isinstance(proxy, dict) and (proxy.get('path') == 'direct' or proxy.get('is_landing') is False or proxy.get('_is_landing') is False):
                     return False
-                return bool(item.get('is_landing') or item.get('_is_landing') or item.get('path') == 'front')
+                return bool(
+                    item.get('is_landing') or item.get('_is_landing') or item.get('path') == 'front'
+                    or item.get('dialer-proxy') or item.get('detour')
+                    or (isinstance(proxy, dict) and (proxy.get('dialer-proxy') or proxy.get('detour')))
+                )
             if item.get('dialer-proxy') or item.get('detour'):
                 return True
             if isinstance(proxy, dict) and (proxy.get('dialer-proxy') or proxy.get('detour')):
@@ -755,9 +767,15 @@ def build_proxy_groups(proxies, front_fallback=None):
         else:
             p.pop("dialer-proxy", None)
 
-    # 构造前置跳板池选项: 优先 Key 节点池；无 Key 时用备用前置 (排除落地)，再退守可用直连节点
+    from .key_evaluator import is_front_capable
+    capable_directs = [
+        (p.get("name") or p.get("tag")) for p in proxies
+        if (p.get("name") or p.get("tag")) and not _is_landing(p) and is_front_capable(p)
+    ]
+
+    # 构造前置跳板池选项: 优先 Key 节点池；无 Key 时用备用前置 (排除落地)，再退守可用前置能力的直连节点
     fallback = [name for name in (front_fallback or []) if name in directs]
-    front_members = keys or fallback or directs
+    front_members = keys or fallback or capable_directs or directs
     front_proxies = ["DIRECT", fast_group_name]
     if front_members:
         front_proxies.extend(front_members)
