@@ -925,12 +925,12 @@ class ProbeRun:
         if args.speed_test and results:
             measured_rows = [r for r in results if r.get("speed_result") and r.get("path") == "direct"]
             fast_count = sum(1 for r in measured_rows if r.get("is_fast"))
-            print(f"\n[汇总] 保留的直连节点测速达标 {fast_count}/{len(measured_rows)}，执行 Key 优质前置跳板节点评选与配额分配...")
+            print(f"\n[汇总] 保留的直连节点测速达标 {fast_count}/{len(measured_rows)}，执行 Key 优质前置跳板节点评选...")
             if measured_rows and not fast_count and self.profile_name == "local":
                 best = max((r["speed_result"].get("stable_mbps") or 0.0) for r in measured_rows)
                 print(f"      [提示] 无节点达到 {args.min_speed_mbps}Mbps 门槛 (最高稳态 {best}Mbps)。"
                       f"若本机宽带下行低于 {args.rate_limit_mbps}Mbps，结果受本地线路限制。")
-            chosen_keys = select_key_nodes(results, max_keys=10, per_country_cap=3,
+            chosen_keys = select_key_nodes(results,
                                            min_stable_mbps=args.min_speed_mbps, min_floor_mbps=args.min_floor_mbps,
                                            max_loss_rate=self.key_max_loss_rate)
             print(f"      成功评选出 {len(chosen_keys)} 个 Key 优质前置跳板节点")

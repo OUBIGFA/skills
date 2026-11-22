@@ -280,6 +280,39 @@ class TestKeyEvaluator(unittest.TestCase):
         diverse_chosen = select_key_nodes([*same_srv_rows, other_srv, extra_srv], max_keys=3, per_country_cap=3, per_server_cap=1)
         self.assertEqual({r["proxy"]["server"] for r in diverse_chosen}, {"shared.example", "other.example", "jp.example"})
 
+    def test_default_select_key_nodes_grants_all_direct_qualified_including_geo_poison(self):
+        # 默认不设配额上限：凡直连达标（含 _⚠️CN 送中节点、超过原 10 总量 / 3 单国）全部授予 Key，
+        # 仅排除 http/https/socks、真家宽 🏠、WARP 与落地节点
+        speed = {"status": "complete", "verdict": "qualified", "stable_mbps": 25.0, "floor_mbps": 18.0}
+        rows = []
+        for i in range(12):
+            name = f"🇭🇰 香港_{i+1}_⚠️CN" if i % 2 == 0 else f"🇭🇰 香港_{i+1}"
+            rows.append({
+                "proxy": {"name": name, "type": "trojan", "server": f"hk{i}.example", "port": 443},
+                "cc": "HK", "exit_ip": f"1.2.3.{i+1}", "speed_result": speed, "delay": 50.0, "loss_rate": 0.0,
+            })
+        # 应被排除的几类节点
+        excluded = [
+            {"proxy": {"name": "🇭🇰 香港_http", "type": "http", "server": "h.example", "port": 80},
+             "cc": "HK", "exit_ip": "2.2.2.1", "speed_result": speed, "delay": 40.0, "loss_rate": 0.0},
+            {"proxy": {"name": "🇭🇰 香港_https", "type": "https", "server": "hs.example", "port": 443},
+             "cc": "HK", "exit_ip": "2.2.2.2", "speed_result": speed, "delay": 40.0, "loss_rate": 0.0},
+            {"proxy": {"name": "🇭🇰 🏠香港_res", "type": "trojan", "server": "r.example", "port": 443},
+             "cc": "HK", "exit_ip": "2.2.2.3", "speed_result": speed, "delay": 40.0, "loss_rate": 0.0},
+            {"proxy": {"name": "🇭🇰 香港_warp[⚡WARP]", "type": "trojan", "server": "w.example", "port": 443},
+             "cc": "HK", "exit_ip": "2.2.2.4", "speed_result": speed, "delay": 40.0, "loss_rate": 0.0},
+            {"proxy": {"name": "🇭🇰 香港_lnd_Lnd", "type": "trojan", "server": "l.example", "port": 443},
+             "cc": "HK", "exit_ip": "2.2.2.5", "is_landing": True, "speed_result": speed, "delay": 40.0, "loss_rate": 0.0},
+        ]
+        chosen = select_key_nodes(rows + excluded)
+        self.assertEqual(len(chosen), 12)
+        for r in rows:
+            self.assertTrue(r["is_key"])
+            self.assertTrue(r["proxy"]["_is_key"])
+        for r in excluded:
+            self.assertFalse(r["is_key"])
+            self.assertFalse(r["proxy"]["_is_key"])
+
 
 class TestTaggerAndNaming(unittest.TestCase):
     """测试 Key 与 Fast 节点打标规范与重命名"""

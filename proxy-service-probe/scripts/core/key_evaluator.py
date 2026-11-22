@@ -239,11 +239,14 @@ def evaluate_key_node(proxy, speed_result=None, egress_result=None, delay=None,
     return True, score, "ok"
 
 
-def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DEFAULT_MIN_STABLE_MBPS,
+def select_key_nodes(results, max_keys=None, per_country_cap=None, min_stable_mbps=DEFAULT_MIN_STABLE_MBPS,
                      min_floor_mbps=DEFAULT_MIN_FLOOR_MBPS, max_loss_rate=DEFAULT_KEY_MAX_LOSS_RATE,
-                     per_server_cap=2):
+                     per_server_cap=None):
     """
-    从一组检测结果中优选 Key 节点，并根据国家配额与服务器多样性配额进行分配。
+    从一组检测结果中评选 Key 节点。
+    默认不设总量/国家/服务器配额上限：只要是直连、非真家宽 (🏠)、非禁入协议 (HTTP/HTTPS/SOCKS)、
+    非 WARP、低丢包且测速达标的节点（包含带有 _⚠️CN 等地理污染标记的节点）全部授予 Key。
+    若调用方显式传入 max_keys / per_country_cap / per_server_cap，则按对应配额截断。
     results 列表中每个 dict 应包含:
       - proxy: 节点字典
       - speed_result: 持续测速结果
@@ -308,15 +311,15 @@ def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DE
         chosen.append(r)
 
     for r in candidates:
-        if len(chosen) >= max_keys:
+        if max_keys is not None and len(chosen) >= max_keys:
             r["key_reason"] = "总量配额已满"
             continue
         cc = r.get("cc") or r["proxy"].get("_country_code") or "UNK"
-        if country_counts.get(cc, 0) >= per_country_cap:
+        if per_country_cap is not None and country_counts.get(cc, 0) >= per_country_cap:
             r["key_reason"] = f"国家 {cc} 配额已满"
             continue
         srv = _norm_server_host(r["proxy"])
-        if srv and per_server_cap and (cc_server_counts.get((cc, srv), 0) >= 1 or server_counts.get(srv, 0) >= per_server_cap):
+        if srv and per_server_cap is not None and (cc_server_counts.get((cc, srv), 0) >= 1 or server_counts.get(srv, 0) >= per_server_cap):
             r["key_reason"] = f"同服务器 {srv} 配额已满"
             deferred.append(r)
             continue
@@ -324,12 +327,12 @@ def select_key_nodes(results, max_keys=10, per_country_cap=3, min_stable_mbps=DE
 
     # 若受服务器多样性限制后名额仍未满，按评分从 deferred 中补齐，仍遵守总量与单国上限
     for r in deferred:
-        if len(chosen) >= max_keys:
+        if max_keys is not None and len(chosen) >= max_keys:
             if r.get("key_reason", "").startswith("同服务器"):
                 r["key_reason"] = "总量配额已满"
             continue
         cc = r.get("cc") or r["proxy"].get("_country_code") or "UNK"
-        if country_counts.get(cc, 0) >= per_country_cap:
+        if per_country_cap is not None and country_counts.get(cc, 0) >= per_country_cap:
             r["key_reason"] = f"国家 {cc} 配额已满"
             continue
         _accept(r)
