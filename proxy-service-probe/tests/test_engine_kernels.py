@@ -12,7 +12,7 @@ import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-from core.traffic_monitor import TrafficMonitor
+from engine.speed import TrafficMonitor
 from engine.kernels import (BLACKLIST_PORTS, MihomoKernel, SingboxKernel, _listener_config, _mihomo_config,
                             _singbox_listener_config, apply_physical_relay, clear_physical_interface_cache,
                             detect_physical_interface, find_singbox_bin, get_free_port, resolve_physical_interface)
