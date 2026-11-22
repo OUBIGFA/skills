@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""新流程 (测活 -> 服务检测线 ∥ 测速线 -> 汇总) 的行为测试。"""
+"""
+检测流水线端到端场景 (mihomo 与 sing-box 两个入口同一套验收)：分级测活、经前置落地、出口核验、
+服务与测速、Key 复核、前置池核验、断点续测与失败不导出。所有网络探测经 Probes 注入本地模拟。
+"""
 import copy
 import importlib
 import json
@@ -9,337 +12,15 @@ import tempfile
 import threading
 import time
 import unittest
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SCRIPTS_DIR = os.path.join(os.path.dirname(BASE_DIR), "scripts")
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-import requests
+from engine.flow import Probes
+from engine.liveness import GateResult, Liveness
 
-from core import liveness, mihomo_runner
-from core.pipeline import SERVICE, SPEED, DualLineScheduler, Job
-from core.speed_probe import default_criteria, measure_with_retry
-from core.traffic_monitor import TrafficMonitor, assess_contention
-
-
-class TestScheduler(unittest.TestCase):
-    def run_jobs(self, service_jobs, speed_jobs, service_workers=2, speed_workers=1):
-        sched = DualLineScheduler(service_workers, speed_workers)
-        sched.open_producer(SERVICE, SPEED)
-        sched.start()
-        for job in service_jobs:
-            sched.add(SERVICE, job)
-        for job in speed_jobs:
-            sched.add(SPEED, job)
-        sched.close_producer(SERVICE, SPEED)
-        sched.join()
-        return sched
-
-    def recorder(self, log, name, node, seconds=0.05):
-        def run():
-            log.append((name, "start", time.monotonic()))
-            time.sleep(seconds)
-            log.append((name, "end", time.monotonic()))
-        return Job(run, {node}, name=name)
-
-    def spans(self, log):
-        spans = {}
-        for name, kind, when in log:
-            spans.setdefault(name, {})[kind] = when
-        return spans
-
-    def test_same_node_never_serviced_and_speed_tested_at_once(self):
-        log = []
-        nodes = ["a", "b", "c"]
-        self.run_jobs([self.recorder(log, f"svc-{n}", n) for n in nodes],
-                      [self.recorder(log, f"spd-{n}", n) for n in nodes], service_workers=3)
-        spans = self.spans(log)
-        for n in nodes:
-            svc, spd = spans[f"svc-{n}"], spans[f"spd-{n}"]
-            self.assertTrue(svc["end"] <= spd["start"] or spd["end"] <= svc["start"], n)
-
-    def test_speed_line_is_not_starved_by_service_workers(self):
-        # 4 个节点、4 个服务工作线程：服务线不能把节点全部占住，测速线应立即拿到第一个节点
-        log = []
-        nodes = ["a", "b", "c", "d"]
-        self.run_jobs([self.recorder(log, f"svc-{n}", n, 0.2) for n in nodes],
-                      [self.recorder(log, f"spd-{n}", n, 0.02) for n in nodes], service_workers=4)
-        spans = self.spans(log)
-        first_speed = min(spans[f"spd-{n}"]["start"] for n in nodes)
-        first_service_end = min(spans[f"svc-{n}"]["end"] for n in nodes)
-        self.assertLess(first_speed, first_service_end)
-
-    def test_quiet_job_waits_for_service_line(self):
-        log = []
-        sched = DualLineScheduler(1, 1)
-        sched.open_producer(SERVICE, SPEED)
-        sched.start()
-        sched.add(SPEED, Job(lambda: log.append(("quiet", sched.service_finished())), {"x"}, quiet=True))
-        sched.add(SERVICE, self.recorder(log, "svc", "y", 0.1))
-        sched.close_producer(SERVICE, SPEED)
-        sched.join()
-        self.assertEqual([entry[:2] for entry in log], [("svc", "start"), ("svc", "end"), ("quiet", True)])
-
-    def test_workers_wait_for_open_producer(self):
-        done = []
-        sched = DualLineScheduler(1, 1)
-        sched.open_producer(SPEED)
-        sched.start()
-        time.sleep(0.05)
-        sched.add(SPEED, Job(lambda: done.append("late"), {"n"}))
-        sched.close_producer(SPEED)
-        sched.join()
-        self.assertEqual(done, ["late"])
-
-    def test_job_exception_does_not_stop_line(self):
-        done = []
-
-        def boom():
-            raise RuntimeError("x")
-        jobs = [Job(boom, {"a"}), Job(lambda: done.append(1), {"b"})]
-        self.run_jobs(jobs, [], service_workers=1)
-        self.assertEqual(done, [1])
-        self.assertIn("RuntimeError", jobs[0].error)
-
-
-class TestTrafficMonitor(unittest.TestCase):
-    def monitor_with(self, per_second_mbps, start=100.0):
-        monitor = TrafficMonitor()
-        for i, mbps in enumerate(per_second_mbps):
-            monitor.add_sample(start + i + 1, mbps * 125_000)
-        return monitor
-
-    def test_buckets_align_with_seconds(self):
-        monitor = self.monitor_with([10, 20, 30])
-        self.assertAlmostEqual(monitor.total_mbps(101, 102), 20.0)
-        self.assertAlmostEqual(monitor.total_mbps(100.5, 101.5), 15.0)
-        self.assertIsNone(monitor.total_mbps(200, 201))
-        self.assertAlmostEqual(monitor.capacity_mbps(), 25.0)
-
-    def measured(self, rates, start=100.0):
-        return {"sample_mbps": rates, "started_monotonic": start}
-
-    def test_saturated_link_with_heavy_background_is_contended(self):
-        # 测速 5 Mbps + 服务检测 50 Mbps，链路容量约 58
-        monitor = self.monitor_with([58] * 4 + [55] * 8)
-        result = assess_contention(self.measured([5.0] * 12), monitor, capacity_floor=40)
-        self.assertTrue(result["contended"])
-        self.assertGreater(result["background_mbps"], 40)
-
-    def test_slow_node_with_light_background_is_not_contended(self):
-        monitor = self.monitor_with([58, 58] + [8] * 10)   # 此前观测到容量 58，本次测速期间总计仅 8
-        result = assess_contention(self.measured([3.0] * 10, start=102.0), monitor, capacity_floor=40)
-        self.assertFalse(result["contended"])
-
-    def test_missing_traffic_falls_back_to_service_activity(self):
-        busy = assess_contention(self.measured([3.0] * 10), TrafficMonitor(), 40, service_busy=lambda s, e: True)
-        idle = assess_contention(self.measured([3.0] * 10), TrafficMonitor(), 40, service_busy=lambda s, e: False)
-        self.assertEqual((busy["method"], busy["contended"]), ("activity", True))
-        self.assertFalse(idle["contended"])
-
-
-class TestDeferredSpeed(unittest.TestCase):
-    OPTIONS = {"rate_limit_mbps": 40, "criteria": default_criteria()}
-
-    def results(self, *measurements):
-        calls = iter(measurements)
-        return patch("core.speed_probe.measure_node_speed", side_effect=lambda *a, **k: dict(next(calls)))
-
-    def test_contended_non_qualified_result_is_deferred_without_immediate_retry(self):
-        keep = {"verdict": "keep", "status": "complete", "stable_mbps": 11.0, "floor_mbps": 7.0}
-        with self.results(keep) as fake:
-            measured, deferred = measure_with_retry("http://p", self.OPTIONS, assess=lambda m: {"contended": True})
-        self.assertTrue(deferred)
-        self.assertEqual(fake.call_count, 1)
-        self.assertTrue(measured["contention"]["contended"])
-
-    def test_contended_but_qualified_result_is_accepted(self):
-        good = {"verdict": "qualified", "status": "complete", "stable_mbps": 20.0, "floor_mbps": 15.0}
-        with self.results(good):
-            measured, deferred = measure_with_retry("http://p", self.OPTIONS, assess=lambda m: {"contended": True})
-        self.assertFalse(deferred)
-        self.assertEqual(measured["verdict"], "qualified")
-
-    def test_clean_near_threshold_result_still_retries_once(self):
-        near = {"verdict": "keep", "status": "complete", "stable_mbps": 11.0, "floor_mbps": 7.0}
-        good = {"verdict": "qualified", "status": "complete", "stable_mbps": 14.0, "floor_mbps": 9.0}
-        with self.results(near, good) as fake:
-            measured, deferred = measure_with_retry("http://p", self.OPTIONS, assess=lambda m: {"contended": False})
-        self.assertFalse(deferred)
-        self.assertEqual(fake.call_count, 2)
-        self.assertEqual(measured["verdict"], "qualified")
-
-
-class FakeResponse:
-    def __init__(self, status):
-        self.status_code = status
-        self.content = b""
-
-
-class TestLiveness(unittest.TestCase):
-    def fake_get(self, outcomes, calls, headers_log=None):
-        def get(session, url, **kwargs):
-            calls.append(url)
-            if headers_log is not None:
-                headers_log.append(dict(kwargs.get("headers") or {}))
-            outcome = outcomes.pop(0)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return FakeResponse(outcome)
-        return get
-
-    def test_liveness_uses_connection_close_header(self):
-        calls, headers_log = [], []
-        with patch.object(requests.Session, "get", self.fake_get([204, 204], calls, headers_log)):
-            result = liveness.check_alive("http://p", samples=2, pause=0)
-        self.assertTrue(result["alive"])
-        self.assertTrue(all(h.get("Connection") == "close" for h in headers_log))
-
-        # 10 次采样 (3 端点): 第 1 轮 (0..2) 与第 3 轮以后 (6..9) 强制关闭新建，第 2 轮 (3..5) 保活供第 3 轮测 1-RTT
-        calls10, headers10 = [], []
-        with patch.object(requests.Session, "get", self.fake_get([204] * 10, calls10, headers10)):
-            res10 = liveness.check_alive("http://p", samples=10, pause=0)
-        self.assertTrue(res10["alive"])
-        self.assertEqual(len(headers10), 10)
-        for i in (0, 1, 2, 6, 7, 8, 9):
-            self.assertEqual(headers10[i].get("Connection"), "close", f"sample {i}")
-        for i in (3, 4, 5):
-            self.assertNotIn("Connection", headers10[i], f"sample {i}")
-
-    def test_fast_fail_after_consecutive_failures(self):
-        calls = []
-        outcomes = [requests.ConnectionError(), requests.Timeout(), requests.ConnectionError(),
-                    requests.ConnectionError(), requests.Timeout()]
-        with patch.object(requests.Session, "get", self.fake_get(outcomes, calls)):
-            result = liveness.check_alive("http://p", pause=0)
-        self.assertFalse(result["alive"])
-        self.assertEqual(len(calls), 5)
-        self.assertEqual(result["loss_rate"], 100.0)
-        self.assertIn("100%丢包", result["reason"])
-
-    def test_samples_with_acceptable_loss_is_alive(self):
-        calls = []
-        # 10 次请求: 2 次失败, 8 次成功 (丢包 20%)
-        outcomes = [requests.ConnectionError(), 204, 204, 503, 204, 204, 204, 204, 204, 204]
-        with patch.object(requests.Session, "get", self.fake_get(outcomes, calls)):
-            result = liveness.check_alive("http://p", pause=0)
-        self.assertTrue(result["alive"])
-        self.assertEqual(len(calls), 10)
-        self.assertEqual(result["loss_rate"], 20.0)
-        self.assertIsNotNone(result["latency_ms"])
-        self.assertIsNotNone(result["avg_latency_ms"])
-        self.assertIsNotNone(result["jitter_ms"])
-
-    def test_high_loss_rate_is_eliminated(self):
-        calls = []
-        # 10 次请求: 6 次失败, 4 次成功 (丢包 60% >= 50%)
-        outcomes = [requests.ConnectionError(), 204, 500, 204, 502, 503, 204, 504, 204, requests.Timeout()]
-        with patch.object(requests.Session, "get", self.fake_get(outcomes, calls)):
-            result = liveness.check_alive("http://p", pause=0)
-        self.assertFalse(result["alive"])
-        self.assertEqual(result["loss_rate"], 60.0)
-        self.assertIn("丢包率过高", result["reason"])
-
-    def test_attempts_backward_compatibility(self):
-        calls = []
-        outcomes = [requests.ConnectionError(), requests.Timeout(), requests.ConnectionError()]
-        with patch.object(requests.Session, "get", self.fake_get(outcomes, calls)):
-            result = liveness.check_alive("http://p", pause=0, attempts=3)
-        self.assertFalse(result["alive"])
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(calls, list(liveness.LIVENESS_TARGETS))
-
-    def test_first_passing_front_wins_without_waiting_for_failing_fronts(self):
-        def fake_check(url, **kwargs):
-            if url.endswith(":1"):
-                time.sleep(0.5)
-                return {"alive": False, "latency_ms": None, "attempts": []}
-            return {"alive": True, "latency_ms": 60.0, "attempts": []}
-        started = time.monotonic()
-        with patch.object(liveness, "check_alive", side_effect=fake_check):
-            best, results = liveness.check_alive_via_fronts({"slow-dead": 1, "ok": 2})
-        self.assertEqual(best, "ok")
-        self.assertLess(time.monotonic() - started, 0.4)
-
-    def test_all_fronts_failing_means_unreachable(self):
-        with patch.object(liveness, "check_alive", return_value={"alive": False, "latency_ms": None, "attempts": []}):
-            self.assertEqual(liveness.check_alive_via_fronts({"a": 1, "b": 2})[0], None)
-        self.assertEqual(liveness.check_alive_via_fronts({}), (None, {}))
-
-    def test_chain_fronts_dedupe_servers_and_prefer_udp_for_udp_nodes(self):
-        def row(name, server, latency, proto="trojan", udp=False, **extra):
-            proxy = {"name": name, "type": proto, "server": server, "port": extra.pop("port", 443), "udp": udp, **extra}
-            return {"proxy": proxy, "liveness": {"latency_ms": latency}}
-        # s1 有多个端口时也只优先占 1 个名额，让不同服务器 s2 / s3 优先入列
-        rows = [row("a", "s1", 30, port=443), row("a-dup", "s1", 20, port=444),
-                row("b", "s2", 40, udp=True), row("c", "s3", 50, udp=True),
-                row("http", "s4", 10, proto="http"), row("lnd", "s5", 10, **{"dialer-proxy": "x"}),
-                row("home", "s6", 5, is_residential=True)]
-        tuic = {"name": "t", "type": "tuic"}
-        self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(rows, tuic)], ["b", "c", "a-dup"])
-        self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(rows, {"type": "trojan"}, limit=2)],
-                         ["a-dup", "b"])
-        # 不同服务器不足 limit 时允许同服不同端口补足
-        two_ports = [row("p1", "s1", 10, port=1001), row("p2", "s1", 20, port=1002)]
-        self.assertEqual([r["proxy"]["name"] for r in liveness.rank_chain_fronts(two_ports, {"type": "trojan"}, limit=2)],
-                         ["p1", "p2"])
-
-
-class TestNodeGroupIsolation(unittest.TestCase):
-    def test_rejected_node_is_isolated_without_failing_the_group(self):
-        started = []
-
-        @contextmanager
-        def fake_run(binary, config, ports, monitor=None):
-            names = {p["name"]: p for p in config["proxies"]}
-            if any(p.get("server") == "bad" for p in names.values()):
-                raise mihomo_runner.KernelStartError("Parse config error")
-            started.append(len(ports))
-            yield
-
-        entries = [(i, {"name": f"n{i}", "type": "ss", "server": "bad" if i == 5 else "ok", "port": 1}, None)
-                   for i in range(8)]
-        with patch.object(mihomo_runner, "_run_mihomo", fake_run), \
-                patch.object(mihomo_runner, "find_mihomo_bin", return_value="kernel"), \
-                patch.object(mihomo_runner, "detect_physical_interface", return_value=None), ExitStack() as stack:
-            ports, failed = mihomo_runner.start_node_group(stack, entries, shard_size=8)
-        self.assertEqual(sorted(failed), [5])
-        self.assertEqual(sorted(ports), [0, 1, 2, 3, 4, 6, 7])
-        self.assertEqual(sum(started), 7)
-
-    def test_chain_entries_load_each_front_once(self):
-        front = {"name": "f", "type": "vless", "server": "f", "port": 443}
-        entries = [(("a", 0), {"name": "a", "type": "tuic", "server": "a", "port": 1}, front),
-                   (("b", 0), {"name": "b", "type": "tuic", "server": "b", "port": 1}, front)]
-        config, ports = mihomo_runner._listener_config(entries, None)
-        fronts = [p for p in config["proxies"] if p["name"].startswith("front_")]
-        self.assertEqual(len(fronts), 1)
-        self.assertTrue(all(p.get("dialer-proxy") == fronts[0]["name"]
-                            for p in config["proxies"] if p["name"].startswith("node_")))
-        self.assertEqual(len(set(ports.values())), 2)
-
-    def test_real_mihomo_isolates_rejected_node(self):
-        binary = mihomo_runner.find_mihomo_bin()
-        if not binary:
-            self.skipTest("未找到 mihomo 内核")
-        entries = [("a", {"name": "a", "type": "direct"}, None),
-                   ("bad", {"name": "bad", "type": "no-such-type", "server": "x", "port": 1}, None),
-                   ("b", {"name": "b", "type": "direct"}, None)]
-        monitor = TrafficMonitor()
-        with ExitStack() as stack:
-            stack.callback(monitor.stop)
-            ports, failed = mihomo_runner.start_node_group(stack, entries, mihomo_bin=binary, monitor=monitor,
-                                                           shard_size=8)
-            self.assertEqual(sorted(ports), ["a", "b"])
-            self.assertIn("unsupport proxy type", failed["bad"])
-            self.assertTrue(all(mihomo_runner.wait_port_open(port, timeout=1) for port in ports.values()))
-
-
-# ---------------- 端到端流程 (mihomo 与 sing-box 两条流水线同一套场景) ----------------
 RUNNER_IP = "120.0.0.1"
 NODES = [
     {"name": "🇯🇵 日本_1", "type": "trojan", "server": "jp1", "port": 443, "udp": True},   # 快 -> Key
@@ -377,9 +58,32 @@ def to_singbox(node):
     return out
 
 
+class FakeKernel:
+    """测试内核：不启动进程，把本地端口映射到 (节点服务器, 前置服务器)。"""
+
+    def __init__(self, harness, label, node):
+        self.harness, self.label, self.node = harness, label, node
+
+    def start(self, stack, entries, monitor=None, shard_size=64):
+        return self.harness.fake_group(stack, entries)
+
+
+class FakeBrowserPool:
+    result = {"youtube": None, "shield": None}
+
+    def __init__(self, size):
+        pass
+
+    def run(self, proxy_url, expected_ip=None, youtube=True, shield=True):
+        return {"youtube": self.result["youtube"] if youtube else None, "shield": self.result["shield"] if shield else None}
+
+    def close(self):
+        pass
+
+
 class FlowHarness(unittest.TestCase):
     """
-    端到端夹具：本地监听端口映射到 (节点服务器, 前置服务器)，测活、出口、属地与测速按场景模拟。
+    端到端夹具：本地监听端口映射到 (节点服务器, 前置服务器)，门禁、采样、出口、属地与测速按场景模拟。
     同一场景分别经 probe_services (mihomo) 与 probe_singbox (sing-box) 入口运行，两条流水线应得出相同结论。
     """
     NODES = NODES
@@ -391,20 +95,26 @@ class FlowHarness(unittest.TestCase):
         self.events = []
         self.lock = threading.Lock()
         self.alive_calls = 0
-        self.probes = {}
+        self.gates = {}
+        self.samples = {}
+        self.services_result = {}
 
     # ---- 场景 (子类可覆盖) ----
     def is_alive(self, server, front, attempt):
-        """attempt: 同一 (节点, 前置) 的第几次测活。"""
+        """门禁：attempt 为同一 (节点, 前置) 的第几次门禁。"""
         if server == "kr1" and front is None:
             return attempt > 1  # 首轮高并发下被误伤，低并发复测通过
         return server in ("jp1", "jp2", "sg1") or (server == "us1" and front is not None)
+
+    def sample_alive(self, server, front, n):
+        """采样：n 为同一 (节点, 前置) 的第几次采样。"""
+        return True
 
     def exit_for(self, server, front):
         return EXIT_IP[server]
 
     # ---- 模拟 ----
-    def fake_group(self, stack, entries, **kwargs):
+    def fake_group(self, stack, entries):
         ports = {}
         with self.lock:
             for key, node, front in entries:
@@ -416,23 +126,37 @@ class FlowHarness(unittest.TestCase):
     def owner(self, url):
         return self.port_owner[int(str(url).rsplit(":", 1)[1])]
 
-    def fake_alive(self, url, **kwargs):
+    def fake_gate(self, url, timeout=None, **kwargs):
         with self.lock:
             self.alive_calls += 1
-            server, front = self.owner(url)
-            self.probes[(server, front)] = attempt = self.probes.get((server, front), 0) + 1
-        alive = self.is_alive(server, front, attempt)
-        return {"alive": alive, "latency_ms": 90.0 if alive else None, "attempts": []}
+            key = self.owner(url)
+            self.gates[key] = attempt = self.gates.get(key, 0) + 1
+        ok = self.is_alive(*key, attempt)
+        return GateResult(ok=ok, ms=90.0 if ok else None, error=None if ok else "ConnectTimeout")
+
+    def fake_sample(self, url, samples=10, max_loss_rate=50.0, timeout=None, **kwargs):
+        with self.lock:
+            self.alive_calls += 1
+            key = self.owner(url)
+            self.samples[key] = n = self.samples.get(key, 0) + 1
+        ok = self.sample_alive(*key, n)
+        lost = 0 if ok else samples
+        return Liveness(alive=ok, total=samples, loss_count=lost, loss_rate=lost * 100.0 / samples,
+                        delay_ms=90.0 if ok else None, handshake_ms=300.0 if ok else None, jitter_ms=5.0 if ok else None,
+                        reason="ok" if ok else "连通性检测全部失败(100%丢包)", max_loss_rate=max_loss_rate,
+                        warm_ms=[90.0] * (samples // 2) if ok else [], cold_ms=[300.0] * (samples // 2) if ok else [])
 
     def fake_egress(self, proxies=None, *args, **kwargs):
         ip = self.exit_for(*self.owner(proxies["http"]))
         return {"ipv4": {"ip": ip}, "ipv6": {"ip": None}, "observed_ips": [ip] if ip else []}
 
     def fake_geo(self, proxies, egress=None, **kwargs):
-        # 真实属地判定沿用传入的出口证据，出口 IP 与 fake_egress 一致
         server, front = self.owner(proxies["http"])
         return {"cc": CC[server], "exit_ip": self.exit_for(server, front), "egress": egress, "google_region": {},
                 "ip_info": {}, "ip_info_by_ip": {}, "geo_decision": {"egress_stable": True, "is_pool": False}}
+
+    def fake_services(self, proxies, google_region, dims):
+        return dict(self.services_result)
 
     def fake_measure(self, proxy_url, targets=None, **options):
         server, front = self.owner(proxy_url)
@@ -447,34 +171,29 @@ class FlowHarness(unittest.TestCase):
                             started_monotonic=time.monotonic())
         return measured
 
-    def shared_patches(self, stack):
-        for target, fake in (("core.probe_flow.check_alive", self.fake_alive),
-                             ("core.liveness.check_alive", self.fake_alive),
-                             ("core.probe_flow.probe_egress", self.fake_egress),
-                             ("core.probe_flow.probe_geolocation", self.fake_geo),
-                             ("core.speed_probe.measure_node_speed", self.fake_measure)):
-            stack.enter_context(patch(target, side_effect=fake))
-        stack.enter_context(patch("core.probe_flow.probe_runner_baseline", return_value={RUNNER_IP}))
-        stack.enter_context(patch("core.mihomo_runner.resolve_physical_interface", return_value=None))
-        stack.enter_context(patch("core.probe_flow.assess_contention",
-                                  side_effect=lambda measured, *a, **k: measured.get("contention") or {"contended": False}))
-        stack.enter_context(patch("builtins.print"))
+    def probes(self):
+        return Probes(gate=self.fake_gate, sample=self.fake_sample, egress=self.fake_egress, geolocation=self.fake_geo,
+                      services=self.fake_services, browser_pool=FakeBrowserPool, measure=lambda *a, **k: self.fake_measure(*a, **k),
+                      baseline=lambda args, binary: {RUNNER_IP},
+                      assess=lambda measured: measured.get("contention") or {"contended": False})
 
     def run_flow(self, kernel, extra=(), speed=True):
         """以指定入口 (mihomo / sing-box) 运行完整流程，返回 (退出码, 报告, 导出的配置内容)。"""
         flags = ["--tests", "ip", "--profile", "local", *(["--speed-test"] if speed else []), *extra]
         with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
-            self.shared_patches(stack)
+            stack.enter_context(patch("builtins.print"))
+            stack.enter_context(patch("engine.render.find_singbox_bin", return_value=None))  # 导出时不跑内核校验
             report = Path(temp) / "report.json"
             if kernel == "mihomo":
                 module = importlib.import_module("probe_services")
-                stack.enter_context(patch.object(module, "load_proxies",
-                                                 return_value=[dict(p) for p in self.NODES]))
+                stack.enter_context(patch.object(module, "load_proxies", return_value=[dict(p) for p in self.NODES]))
                 stack.enter_context(patch.object(module, "find_mihomo_bin", return_value="kernel"))
                 stack.enter_context(patch.object(module, "resolve_physical_interface", return_value=None))
-                stack.enter_context(patch("core.mihomo_runner.start_node_group", self.fake_group))
+                stack.enter_context(patch.object(module, "MihomoKernel",
+                                                 lambda binary, iface: FakeKernel(self, "mihomo", lambda p: p)))
                 output = Path(temp) / "out.yaml"
-                code = module.main(["--input", "dummy", "--output", str(output), "--report", str(report), *flags])
+                code = module.main(["--input", "dummy", "--output", str(output), "--report", str(report), *flags],
+                                   probes=self.probes())
                 exported = {"yaml": output.read_text(encoding="utf-8")} if output.exists() else {}
             else:
                 module = importlib.import_module("probe_singbox")
@@ -484,10 +203,12 @@ class FlowHarness(unittest.TestCase):
                 stack.enter_context(patch.object(module, "find_singbox_bin", return_value="sing-box"))
                 stack.enter_context(patch.object(module, "find_mihomo_bin", return_value="kernel"))
                 stack.enter_context(patch.object(module, "start_physical_relay", return_value=None))
-                stack.enter_context(patch("core.singbox_runner.start_singbox_group", self.fake_group))
-                stack.enter_context(patch("core.singbox_runner.find_singbox_bin", return_value=None))  # 导出时不跑内核校验
+                stack.enter_context(patch.object(module, "SingboxKernel",
+                                                 lambda binary, relay: FakeKernel(self, "sing-box",
+                                                                                  lambda p: p["_singbox_outbound"])))
                 output = Path(temp) / "out.json"
-                code = module.main(["--input", str(source), "--output", str(output), "--report", str(report), *flags])
+                code = module.main(["--input", str(source), "--output", str(output), "--report", str(report), *flags],
+                                   probes=self.probes())
                 exported = ({"json": json.loads(output.read_text(encoding="utf-8")),
                              "yaml": output.with_suffix(".yaml").read_text(encoding="utf-8")} if output.exists() else {})
             return code, json.loads(report.read_text(encoding="utf-8")), exported
@@ -574,7 +295,7 @@ class TestEndToEndFlow(FlowHarness):
         self.assertIn(("speed", "jp1", None), self.events)
 
     def test_checkpoint_enabled_by_default_and_can_be_disabled(self):
-        from core.probe_flow import default_checkpoint_path
+        from engine.report import default_checkpoint_path
         args_default = importlib.import_module("argparse").Namespace(
             checkpoint=None, no_checkpoint=False, output="out_a.yaml", merge_into=None
         )
@@ -793,7 +514,7 @@ class TestFlowResilience(FlowHarness):
         self.NODES = [NODES[0]]
         for kernel in self.each_kernel():
             with self.subTest(kernel=kernel), \
-                    patch("core.probe_flow.measure_with_retry", side_effect=RuntimeError("unexpected worker error")):
+                    patch("engine.speed.measure_with_retry", side_effect=RuntimeError("unexpected worker error")):
                 code, report, exported = self.run_flow(kernel)
                 self.assertEqual(code, 1)
                 self.assertEqual(exported, {})
@@ -805,14 +526,10 @@ class TestFlowResilience(FlowHarness):
         youtube = {"status": "failed", "reason": "browser_egress_unverified", "samples": [], "passed_count": 0}
         shield = {name: {"status": "passed"} for name in ("cloudflare", "chatgpt", "claude", "gemini")}
         ai = {"ai_supported": True, "details": {"openai": True, "claude": True, "gemini": True},
-              "observations": {"openai": {"status": 200}}}
+              "observations": {"openai": {"status": 200}}, "summary": {"score": "3/5"}}
         for kernel in self.each_kernel():
-            with self.subTest(kernel=kernel), \
-                    patch("core.probe_flow.probe_youtube", return_value=youtube), \
-                    patch("core.probe_flow.probe_all_ai", return_value=ai), \
-                    patch("core.probe_flow.probe_all_media", return_value={"media_supported": False, "details": {}}), \
-                    patch("core.probe_flow.probe_sites_http", return_value=shield), \
-                    patch("core.probe_flow.probe_sites_browser", return_value=shield):
+            self.services_result = {"ai": ai, "media": {"media_supported": False, "details": {}}, "shield": shield}
+            with self.subTest(kernel=kernel), patch.object(FakeBrowserPool, "result", {"youtube": youtube, "shield": shield}):
                 code, report, _ = self.run_flow(kernel, extra=["--tests", "all"])
                 self.assertEqual(code, 0)
                 row = report["results"][0]
@@ -853,11 +570,9 @@ class TestFlowResilience(FlowHarness):
         self.NODES = [NODES[0], dict(NODES[4], server="sg1")]
         self.SPEED_PLAN = {"jp1": [self.FAST], "sg1": [self.FAST]}
 
-        def is_alive(server, front, attempt):
-            if server == "jp1" and attempt >= 2:
-                return False  # 初测连通、测速后最终直连复核失败
-            return True
-        self.is_alive = is_alive
+        self.is_alive = lambda server, front, attempt: True
+        # 初测采样连通、测速后最终直连复核采样失败
+        self.sample_alive = lambda server, front, n: not (server == "jp1" and n >= 2)
 
         for kernel in self.each_kernel():
             with self.subTest(kernel=kernel):
@@ -885,6 +600,55 @@ class TestFlowResilience(FlowHarness):
                 hk = next(r for r in report["results"] if r["orig_name"] == "🇭🇰 香港_2_Lnd")
                 self.assertEqual((hk["path"], hk["is_landing"]), ("direct", False))
                 self.assertNotIn("dialer-proxy: 🛡️ Front前置", exported["yaml"])
+
+
+class TestStagedLiveness(FlowHarness):
+    """分级测活：死节点只花一次门禁 + 一次复测；出口未验证不进入服务与测速；Key 复核合并样本。"""
+    FAST = {"verdict": "qualified", "stable_mbps": 20.0, "floor_mbps": 15.0}
+
+    def test_dead_node_costs_one_gate_and_one_recheck(self):
+        self.NODES = [NODES[0], NODES[3]]
+        self.SPEED_PLAN = {"jp1": [self.FAST]}
+        code, report, _ = self.run_flow("mihomo")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.gates[("198.51.100.1", None)], 2)
+        self.assertNotIn(("198.51.100.1", None), self.samples)
+        self.assertEqual(self.gates[("198.51.100.1", "jp1")], 1)  # 经前置也只门禁一次
+
+    def test_services_and_speed_skip_when_egress_unverified(self):
+        self.NODES = [NODES[0], NODES[4]]
+        self.SPEED_PLAN = {"jp1": [self.FAST], "sg1": [self.FAST]}
+        self.exit_for = lambda server, front: None if server == "sg1" else EXIT_IP[server]
+        code, report, _ = self.run_flow("mihomo")
+        dropped = {e["name"]: e["reason"] for e in report["eliminated"]}
+        self.assertIn("未验证到公网出口", dropped["🇸🇬 新加坡_1"])
+        self.assertNotIn(("speed", "sg1", None), self.events)
+
+    def test_key_recheck_pools_loss(self):
+        self.NODES = [NODES[0]]
+        self.SPEED_PLAN = {"jp1": [self.FAST]}
+        original = self.fake_sample
+
+        def one_loss_on_recheck(url, samples=10, **kwargs):
+            res = original(url, samples=samples, **kwargs)
+            if self.samples[self.owner(url)] == 2:
+                res.loss_count, res.loss_rate = 2, 20.0  # 复核 10 次丢 2 次
+            return res
+        self.fake_sample = one_loss_on_recheck
+        code, report, _ = self.run_flow("mihomo")
+        row = report["results"][0]
+        self.assertEqual(row["loss_rate"], 10.0)  # 20 个样本丢 2 个，而不是取两轮最大值 20%
+        self.assertTrue(row["is_key"])
+
+    def test_old_checkpoint_ignored(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ckpt = Path(temp) / "ckpt.json"
+            ckpt.write_text(json.dumps({"version": 3, "kernel": "mihomo", "fingerprint": "x", "rows": {}}), encoding="utf-8")
+            self.NODES = [NODES[0]]
+            self.SPEED_PLAN = {"jp1": [self.FAST]}
+            code, report, _ = self.run_flow("mihomo", ["--checkpoint", str(ckpt)])
+            self.assertEqual(code, 0)
+            self.assertGreater(self.alive_calls, 0)
 
 
 if __name__ == "__main__":

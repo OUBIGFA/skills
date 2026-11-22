@@ -395,7 +395,7 @@ def speed_options(args):
     }
 
 
-def measure_with_retry(proxy_url, options, targets=None, assess=None):
+def measure_with_retry(proxy_url, options, targets=None, assess=None, measure=None):
     """
     单节点完整测速：结论贴近门槛或没有样本时用新连接重测一次，取较好结论 (每次独立做稳态与防突发判定)。
     assess(measured) 给出时判断每次测量是否受并行测试流量干扰 (返回含 contended 的 dict，写入 measured["contention"])：
@@ -406,7 +406,7 @@ def measure_with_retry(proxy_url, options, targets=None, assess=None):
 
     def attempt():
         try:
-            measured = measure_node_speed(proxy_url, targets, **options)
+            measured = (measure or measure_node_speed)(proxy_url, targets, **options)
         except Exception as error:
             measured = {"status": "error", "complete": False, "verdict": "drop", "stable_mbps": None,
                         "reason": f"{type(error).__name__}: {error}", "error": f"{type(error).__name__}: {error}"}

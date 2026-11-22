@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 sing-box 备用流水线 (probe_singbox.py)：以 sing-box 内核执行与主流水线 probe_services.py (mihomo 内核) 完全相同的
-流程与判据 (共用 core.probe_flow)，用于 sing-box 内核兼容性验证，结束时同时导出 sing-box JSON 与 Clash/Mihomo YAML。
+流程与判据 (共用 engine.flow)，用于 sing-box 内核兼容性验证，结束时同时导出 sing-box JSON 与 Clash/Mihomo YAML。
   1. 并发测活: 全部节点并发测活；本地直连不通的节点经最多 3 个已判活前置链式重试。
   2. 服务检测线 (并发 --workers，默认 4) ∥ 测速线 (本地串行) 交错并行: 节点一判活即同时进入两条线；
      落地节点某个前置不通时换下一个前置继续服务检测与测速 (最多 3 个)。
@@ -17,14 +17,12 @@ import sys
 import time
 from contextlib import ExitStack
 
-from core.mihomo_runner import detect_active_tun, detect_physical_interface, direct_listener, find_mihomo_bin
 from core.parsers import parse_singbox_outbound
 from core.sub_filter import get_node_non_long_term_reason
-from core.probe_flow import add_flow_arguments, dry_run, prepare_run, run_probe
-from core.renderer import export_clash_yaml
-from core.singbox_runner import SingboxKernel, clean_node_for_singbox, export_singbox_json, find_singbox_bin
-# 命名与编号规则与 Mihomo 流水线共用 core.tagger，此处导出 format_node_name 保持脚本接口不变
-from core.tagger import format_node_name  # noqa: F401
+from engine.flow import add_flow_arguments, dry_run, prepare_run, run_probe
+from engine.kernels import SingboxKernel, clean_node_for_singbox, find_mihomo_bin, find_singbox_bin
+from engine.kernels import start_physical_relay as _start_physical_relay
+from engine.render import export_clash_yaml, export_singbox_json
 
 if sys.platform == "win32":
     try:
@@ -99,29 +97,14 @@ def export_outputs(args, config, results):
 
 
 def start_physical_relay(stack, args, mihomo_bin):
-    """
-    sing-box 节点出站 (含前置) 统一经绑定物理网卡的 mihomo DIRECT 中继出网，与 mihomo 流水线 interface-name
-    绑定物理网卡同一路径。本机开着 TUN (如 Karing) 时不绑网卡的流量会被 TUN 接管，而 sing-box 1.14 在 Windows
-    外部 TUN 下 bind_interface 不生效；TUN 客户端又常把出口回显站点分流直连，按出口 IP 比较判断 TUN 并不可靠。
-    无法确定物理网卡 (如 Linux 云端 Runner) 时不启用，与 mihomo 不绑网卡一致。返回中继地址或 None。
-    """
-    iface = args.iface or detect_physical_interface()
-    if not iface:
-        if sys.platform == "win32" and detect_active_tun():
-            raise RuntimeError(
-                "检测到本机存在活跃 TUN 虚拟网卡，但未能自动识别物理网卡；"
-                "拒绝在可能被 TUN 接管的环境下直跑，请通过 --iface 指定物理网卡（如 --iface WLAN）"
-            )
-        return None
-    try:
-        port = stack.enter_context(direct_listener(iface, mihomo_bin))
-    except Exception as e:
-        raise RuntimeError(f"无法启动物理网卡 {iface} 的直连中继: {e}；拒绝改走可能被 TUN 接管的路径") from e
-    print(f"      sing-box 节点出站经物理网卡 {iface} 的直连中继出网 (与 mihomo 流水线绑定物理网卡一致，不经本机 TUN)")
-    return ("127.0.0.1", port)
+    """sing-box 节点出站经绑定物理网卡的 mihomo DIRECT 中继出网 (规则见 engine.kernels.start_physical_relay)。"""
+    relay = _start_physical_relay(stack, args.iface, mihomo_bin)
+    if relay:
+        print(f"      sing-box 节点出站经物理网卡直连中继出网 (127.0.0.1:{relay[1]})，与 mihomo 流水线绑定物理网卡一致")
+    return relay
 
 
-def main(argv=None):
+def main(argv=None, probes=None):
     args = parse_args(argv)
     start_time = time.time()
     print("=" * 80)
@@ -163,7 +146,7 @@ def main(argv=None):
             print(f"错误: {error}")
             return 2
         return run_probe(args, profile_name, profile, SingboxKernel(singbox_bin, relay), proxies, export,
-                         mihomo_bin=mihomo_bin, started=start_time)
+                         mihomo_bin=mihomo_bin, started=start_time, probes=probes)
 
 
 if __name__ == "__main__":

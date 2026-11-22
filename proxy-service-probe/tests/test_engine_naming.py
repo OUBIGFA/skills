@@ -20,7 +20,7 @@ class TestFormatParse(unittest.TestCase):
         # references/naming-and-sorting.md §9
         for name in ("🇯🇵 ✨️♥️❇️Key日本_1_NF", "🇹🇼 ✨️🏠Fast台湾_1", "🇹🇼 台湾_2_ISP", "🇹🇼 台湾_3_IPLC",
                      "🇺🇸 ❇️Free美国_1_USAI_NF", "🇸🇬 ❇️新加坡_2_Lnd", "🇲🇽 ❇️墨西哥_2_GOAI_NF_D+",
-                     "🇭🇰 Key香港_14_D+_⚠️CN", "🇺🇸 ❇️美国_3_USAI[⚡WARP]", "🏳️ 未知_1", "🇯🇵 日本_东京_3_ChromeGo"):
+                     "🇭🇰 Key香港_14_D+_⚠️CN", "🇺🇸 ❇️美国_3_USAI[⚡WARP]", "🏳️ 未知_1", "🇯🇵 日本_东京_3_ChromeGo", "🇺🇸 ✨️❇️Fast美国_洛杉矶_1_USAI_NF_D+"):
             self.assertEqual(format_name(parse_name(name)), name)
 
     def test_parse_rejects_non_canonical(self):

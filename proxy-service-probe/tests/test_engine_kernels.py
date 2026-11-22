@@ -13,6 +13,10 @@ import requests
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 from engine.speed import TrafficMonitor
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from engine import kernels
 from engine.kernels import (BLACKLIST_PORTS, MihomoKernel, SingboxKernel, _listener_config, _mihomo_config,
                             _singbox_listener_config, apply_physical_relay, clear_physical_interface_cache,
                             detect_physical_interface, find_singbox_bin, get_free_port, resolve_physical_interface)
@@ -168,6 +172,56 @@ class TestRealKernel(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestNodeGroupIsolation(unittest.TestCase):
+    def test_rejected_node_is_isolated_without_failing_the_group(self):
+        started = []
+
+        @contextmanager
+        def fake_run(binary, config, ports, monitor=None):
+            names = {p["name"]: p for p in config["proxies"]}
+            if any(p.get("server") == "bad" for p in names.values()):
+                raise kernels.KernelStartError("Parse config error")
+            started.append(len(ports))
+            yield
+
+        entries = [(i, {"name": f"n{i}", "type": "ss", "server": "bad" if i == 5 else "ok", "port": 1}, None)
+                   for i in range(8)]
+        with patch.object(kernels, "_run_mihomo", fake_run), \
+                patch.object(kernels, "find_mihomo_bin", return_value="kernel"), \
+                patch.object(kernels, "detect_physical_interface", return_value=None), ExitStack() as stack:
+            ports, failed = kernels.start_node_group(stack, entries, shard_size=8)
+        self.assertEqual(sorted(failed), [5])
+        self.assertEqual(sorted(ports), [0, 1, 2, 3, 4, 6, 7])
+        self.assertEqual(sum(started), 7)
+
+    def test_chain_entries_load_each_front_once(self):
+        front = {"name": "f", "type": "vless", "server": "f", "port": 443}
+        entries = [(("a", 0), {"name": "a", "type": "tuic", "server": "a", "port": 1}, front),
+                   (("b", 0), {"name": "b", "type": "tuic", "server": "b", "port": 1}, front)]
+        config, ports = kernels._listener_config(entries, None)
+        fronts = [p for p in config["proxies"] if p["name"].startswith("front_")]
+        self.assertEqual(len(fronts), 1)
+        self.assertTrue(all(p.get("dialer-proxy") == fronts[0]["name"]
+                            for p in config["proxies"] if p["name"].startswith("node_")))
+        self.assertEqual(len(set(ports.values())), 2)
+
+    def test_real_mihomo_isolates_rejected_node(self):
+        binary = kernels.find_mihomo_bin()
+        if not binary:
+            self.skipTest("未找到 mihomo 内核")
+        entries = [("a", {"name": "a", "type": "direct"}, None),
+                   ("bad", {"name": "bad", "type": "no-such-type", "server": "x", "port": 1}, None),
+                   ("b", {"name": "b", "type": "direct"}, None)]
+        monitor = TrafficMonitor()
+        with ExitStack() as stack:
+            stack.callback(monitor.stop)
+            ports, failed = kernels.start_node_group(stack, entries, mihomo_bin=binary, monitor=monitor,
+                                                           shard_size=8)
+            self.assertEqual(sorted(ports), ["a", "b"])
+            self.assertIn("unsupport proxy type", failed["bad"])
+            self.assertTrue(all(kernels.wait_port_open(port, timeout=1) for port in ports.values()))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ proxy-service-probe 命令行入口 (主流水线，mihomo 内核):
 对代理节点执行服务能力测试（IP属地检测、AI解锁、YouTube免登、过盾、流媒体、打标命名及配置渲染）。
 支持单连接内存流式持续下载测速（按真实 YouTube 播放校准的稳态判定，稳态过低的节点删除）与 Key 优质前置跳板遴选（作为非主动技能，仅在显式指定时触发）。
 
-流程 (与 sing-box 备用流水线 probe_singbox.py 共用 core.probe_flow，参考 subs-check 分段流水线):
+流程 (与 sing-box 备用流水线 probe_singbox.py 共用 engine.flow，参考 subs-check 分段流水线):
   1. 测活: 全部节点并发测活 (多目标多次，全部失败才判死)；本地直连不通的节点经最多 3 个已判活前置链式重试。
   2. 服务检测线 与 测速线 并行: 节点一判活即分别入队；同一节点不同时被两条线占用；
      受并行流量干扰且未达标的测速，留到服务检测全部结束、链路空闲时重测；
@@ -21,9 +21,9 @@ import sys
 import time
 
 from core.parsers import load_proxies
-from core.mihomo_runner import MihomoKernel, find_mihomo_bin, resolve_physical_interface
-from core.probe_flow import add_flow_arguments, dry_run, prepare_run, run_probe
-from core.renderer import export_clash_yaml
+from engine.flow import add_flow_arguments, dry_run, prepare_run, run_probe
+from engine.kernels import MihomoKernel, find_mihomo_bin, resolve_physical_interface
+from engine.render import export_clash_yaml
 
 if sys.platform == "win32":
     try:
@@ -42,7 +42,7 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None):
+def main(argv=None, probes=None):
     args = parse_args(argv)
     start_time = time.time()
     profile_name, profile = prepare_run(args, check_output=bool(args.output))
@@ -93,7 +93,7 @@ def main(argv=None):
             print(f"      物理出网网卡: {args.iface}")
     print(f"      使用 Mihomo 内核: {mihomo_bin}")
     return run_probe(args, profile_name, profile, MihomoKernel(mihomo_bin, args.iface), proxies, export,
-                     mihomo_bin=mihomo_bin, started=start_time)
+                     mihomo_bin=mihomo_bin, started=start_time, probes=probes)
 
 
 if __name__ == "__main__":

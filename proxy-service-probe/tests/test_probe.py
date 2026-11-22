@@ -750,15 +750,6 @@ class TestProxyServiceProbe(unittest.TestCase):
         for req in required:
             self.assertIn(req, group_names, f"缺少策略组: {req}")
 
-    def test_singbox_format_and_sparkle(self):
-        import probe_singbox
-        name = probe_singbox.format_node_name(
-            cc="US", slot=1, city="洛杉矶", ai_supported=True,
-            comprehensive_sparkle=True, is_fast=True, is_landing=True,
-            is_usai=True, media_details={"nf": True, "dp": True}
-        )
-        self.assertEqual(name, "🇺🇸 ✨️❇️Fast美国_洛杉矶_1_USAI_NF_D+")
-
     def test_convert_singbox_to_clash_yaml(self):
         from core.renderer import convert_singbox_to_clash_yaml
         import tempfile
