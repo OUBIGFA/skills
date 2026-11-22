@@ -22,16 +22,16 @@ import urllib3
 import yaml
 
 try:
-    from core.egress_geo import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+    from engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
     from core.parsers import load_proxies
     from core.sub_filter import check_subscription_non_long_term, filter_subscription_batch
 except ImportError:
     try:
-        from .egress_geo import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+        from ..engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
         from .parsers import load_proxies
         from .sub_filter import check_subscription_non_long_term, filter_subscription_batch
     except ImportError:
-        from scripts.core.egress_geo import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+        from scripts.engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
         from scripts.core.parsers import load_proxies
         from scripts.core.sub_filter import check_subscription_non_long_term, filter_subscription_batch
 
