@@ -441,8 +441,10 @@ class ProbeRun:
             self.service_failed(row, "出口与本机物理直连出口重合(流量未经该节点转发)")
             return
         if self.args.speed_test and row["path"] == "direct":
+            # 先测速：测速线不再因节点被服务检测占用而空等；测速判淘汰的节点跳过服务检测
             self.sched.add(SPEED, self.speed_job(row))
-        self.sched.add(SERVICE, self.service_job(row))
+        else:
+            self.sched.add(SERVICE, self.service_job(row))
 
     def service_failed(self, row, reason):
         row["service_drop"] = reason
@@ -548,6 +550,7 @@ class ProbeRun:
                 row["speed_pending"] = measured
                 self.log(f"[测速~] {self.label(row)}: {speed_mod.describe_speed(measured)} | 受并行检测流量干扰，链路空闲后重测")
                 self.sched.add(SPEED, self.speed_job(row, front_idx, quiet=True))
+                self.queue_services_after_speed(row, front_idx)
                 return
             if front_idx is not None and measured.get("stable_mbps") is None and self.switch_speed_front(row, front_idx, measured):
                 return
@@ -560,9 +563,16 @@ class ProbeRun:
                 via = f" (经前置 {row['speed_front_node']})"
             verdict = "✓ Key/Fast 级" if row["speed_qualified"] else "✗ 淘汰" if row.get("speed_drop") else "○ 保留"
             self.log(f"[测速] {self.label(row)}{via}: {verdict} | {speed_mod.describe_speed(measured)}")
+            self.queue_services_after_speed(row, front_idx)
             self.finished(row)
         return Job(run, self.resources(row, front_idx), quiet=quiet, tag="landing" if front_idx is not None else "direct",
                    name=self.label(row))
+
+    def queue_services_after_speed(self, row, front_idx):
+        """直连节点测速后进入服务检测 (每个节点只入队一次；测速已判淘汰时服务任务直接跳过)。"""
+        if front_idx is None and row.get("path") == "direct" and not row.get("service_queued"):
+            row["service_queued"] = True
+            self.sched.add(SERVICE, self.service_job(row))
 
     def switch_speed_front(self, row, front_idx, measured):
         row.setdefault("speed_unreachable_fronts", []).append(front_idx)
@@ -694,6 +704,9 @@ class ProbeRun:
                 # 核验会派生服务与测速任务：全部核验结束后才能关闭服务线生产者
                 for future in list(self.egress_futures):
                     future.result()
+                # 直连测速结束后才派生服务任务：等非静默直连测速全部结束再关闭服务线生产者，
+                # 否则服务工作线程可能先退出，后派生的服务任务无人执行 (静默重测在延期时已派生过服务任务)
+                self.sched.wait_until(lambda s: s.pending(SPEED, lambda job: job.tag == "direct" and not job.quiet) == 0)
             finally:
                 self.sched.close_producer(SERVICE)
             try:
