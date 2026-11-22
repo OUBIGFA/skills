@@ -4,9 +4,9 @@
 
 阶段 (设计文档 docs/superpowers/specs/2026-11-22-probe-pipeline-rewrite-design.md §5):
   1. 测活：全部节点高并发门禁 (单次 204 探测)，通过者采样丢包与延迟；
-     门禁失败者做 1 次低并发长超时复测，同时 (仅本地) 经最多 3 个已判活前置单次探测，
+     门禁失败者做 1 次长超时复测 (UDP 类低并发)，同时 (仅本地) 经最多 3 个已判活前置单次探测，
      直连复测通过优先判直连，确认直连不通且经前置测通才判落地。
-  2. 出口核验：服务线先做轻量出口任务，出口未验证或与本机基线重合立即淘汰；通过后才进入完整服务检测与测速线。
+  2. 出口核验：测活通过后在测活线程内立即核验出口，未验证或与本机基线重合即淘汰；通过后才进入服务检测与测速线。
   3. 服务检测 (属地/AI/流媒体/WAF 并行 + 常驻浏览器的 YouTube 与浏览器免盾) ∥ 测速线 (本地串行)。
   4. 汇总：统一判定层给出徽章 → Key 复核与授予 → 落地测速与前置池核验 → 编号命名 → 导出。
 所有对外网络操作都经 Probes 注入，流程测试用本地函数替换，不访问外网。
@@ -95,7 +95,7 @@ def add_flow_arguments(parser):
                         help="单个临时内核实例承载的节点监听数 (默认: 64)；某节点配置被内核拒绝时自动二分隔离")
     parser.add_argument("--alive-workers", type=int, default=64,
                         help="测活门禁与采样并发数 (默认: 64；门禁每节点只发 1 次请求)")
-    parser.add_argument("--workers", type=int, default=4, help="服务检测线同时检测的节点数 (默认: 4，同时为常驻浏览器数)")
+    parser.add_argument("--workers", type=int, default=8, help="服务检测线同时检测的节点数 (默认: 8，同时为常驻浏览器数)")
     parser.add_argument("--dry-run", action="store_true", help="干跑测试: 仅解析节点与模版，不发起真实网络连接")
     parser.add_argument("--start-index", type=int, default=0, help="从指定节点序号 (0-based) 开始测试")
     parser.add_argument("--checkpoint", help="断点续测状态 JSON 文件路径 (默认自动开启并保存至 _temp/checkpoints/)")
@@ -297,7 +297,7 @@ class ProbeRun:
         row["proxy"].pop("detour", None)
         self.log(f"[测活✓] {self.label(row)}: 直连 {live.delay_ms or 0:.0f}ms (丢包 {live.loss_rate:.0f}%"
                  f", 抖动 {live.jitter_ms or 0:.0f}ms){note}")
-        self.sched.add(SERVICE, self.egress_job(row))
+        self.verify_egress(row)
 
     def run_second_round(self, stack, dead):
         if not dead:
@@ -338,10 +338,12 @@ class ProbeRun:
             return key, live, results
 
         state = {row["idx"]: {} for row in dead}
-        with ThreadPoolExecutor(max_workers=RECHECK_WORKERS) as recheck_pool, \
+        # 高并发误伤主要发生在 UDP 承载的协议上：UDP 节点低并发复测，TCP 节点沿用测活并发 (死节点只多花一次超时)
+        with ThreadPoolExecutor(max_workers=RECHECK_WORKERS) as udp_pool, \
+                ThreadPoolExecutor(max_workers=max(1, self.args.alive_workers)) as tcp_pool, \
                 ThreadPoolExecutor(max_workers=max(1, self.args.alive_workers)) as chain_pool:
-            futures = {recheck_pool.submit(self.gate_then_sample, self.url(row), live_mod.RECHECK_TIMEOUT): (row, "direct")
-                       for row in dead}
+            futures = {(udp_pool if live_mod.uses_udp_transport(row["proxy"]) else tcp_pool).submit(
+                self.gate_then_sample, self.url(row), live_mod.RECHECK_TIMEOUT): (row, "direct") for row in dead}
             if self.chain_enabled:
                 futures.update({chain_pool.submit(via_fronts, row): (row, "chain") for row in dead})
             for future in as_completed(futures):
@@ -387,7 +389,7 @@ class ProbeRun:
                    liveness={**live.to_dict(), "first_round": row.get("first_gate")})
         row["proxy"].update(_is_landing=True, path="front")
         self.log(f"[测活✓] {self.label(row)}: 直连不通，经前置 {row['front_node']} 测通 {live.delay_ms or 0:.0f}ms (落地)")
-        self.sched.add(SERVICE, self.egress_job(row))
+        self.verify_egress(row)
 
     # ---- 阶段 2/3: 出口、服务、测速 ----
     def resources(self, row, front_idx=None):
@@ -396,10 +398,14 @@ class ProbeRun:
             keys.add(("node", front_idx))
         return keys
 
-    def egress_job(self, row):
-        front_idx = row.get("front_idx")
-
-        def run():
+    def verify_egress(self, row):
+        """
+        出口核验 (在测活线程内直接执行，不排进服务线，避免排在长耗时服务检测后面让测速线空等)：
+        出口未验证或与本机基线重合即淘汰；落地节点经当前前置拿不到出口时依次换备用前置。
+        通过后直连节点进入测速线，所有节点进入完整服务检测。
+        """
+        while True:
+            front_idx = row.get("front_idx")
             proxies = {"http": self.url(row, front_idx), "https": self.url(row, front_idx)}
             try:
                 eg = self.probes.egress(proxies)
@@ -412,20 +418,18 @@ class ProbeRun:
             except Exception as e:
                 eg, exit_ip = {"error": f"{type(e).__name__}: {e}"}, None
             row["exit_ip"], row["egress"] = exit_ip, eg
-            if not exit_ip:
-                if self.switch_service_front(row):
-                    return
-                self.service_failed(row, "未验证到公网出口" if row["path"] == "direct"
-                                    else f"经前置({row.get('front_node')})未验证到公网出口")
-                return
-            if exit_ip in self.runner_ips():
-                self.service_failed(row, "出口与本机物理直连出口重合(流量未经该节点转发)")
-                return
-            # 出口已验证：直连节点才进入测速线，完整服务检测随后进行
-            if self.args.speed_test and row["path"] == "direct":
-                self.sched.add(SPEED, self.speed_job(row))
-            self.sched.add(SERVICE, self.service_job(row))
-        return Job(run, self.resources(row, front_idx), tag="egress", name=self.label(row))
+            if exit_ip or not self.switch_service_front(row):
+                break
+        if not exit_ip:
+            self.service_failed(row, "未验证到公网出口" if row["path"] == "direct"
+                                else f"经前置({row.get('front_node')})未验证到公网出口")
+            return
+        if exit_ip in self.runner_ips():
+            self.service_failed(row, "出口与本机物理直连出口重合(流量未经该节点转发)")
+            return
+        if self.args.speed_test and row["path"] == "direct":
+            self.sched.add(SPEED, self.speed_job(row))
+        self.sched.add(SERVICE, self.service_job(row))
 
     def service_failed(self, row, reason):
         row["service_drop"] = reason
@@ -444,7 +448,6 @@ class ProbeRun:
         row.setdefault("front_attempts", []).append({"stage": "service", "front": tried, "reason": "未验证到公网出口"})
         row.update(front_idx=backups[0], front_node=self.label(backups[0]), front_backups=backups[1:])
         self.log(f"[服务~] {self.label(row)}: 经前置 {tried} 未验证到公网出口，换前置 {row['front_node']} 重测")
-        self.sched.add(SERVICE, self.egress_job(row))
         return True
 
     def service_job(self, row):
@@ -674,8 +677,6 @@ class ProbeRun:
             try:
                 dead = self.run_liveness(stack, pending) if pending else []
                 self.run_second_round(stack, dead)
-                # 出口任务会继续派生服务与测速任务，全部出口任务结束后才关闭服务线生产者
-                self.sched.wait_until(lambda s: s.pending(SERVICE, lambda job: job.tag == "egress") == 0)
             finally:
                 self.sched.close_producer(SERVICE)
             try:
