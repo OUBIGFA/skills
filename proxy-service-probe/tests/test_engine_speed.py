@@ -361,5 +361,19 @@ class TestDeferredSpeed(unittest.TestCase):
 
 
 
+
+class TestTargetRateLimit(unittest.TestCase):
+    def test_rate_limited_targets_keep_node_without_dropping(self):
+        def fake(url, proxy_url, **options):
+            status = 429 if "dl.google" in url else None
+            return {"status": "invalid_response" if status else "transfer_error", "error": "x", "bytes_received": 0,
+                    "http_status": status, "verdict": "drop", "stable_mbps": None}
+        with patch("engine.speed.measure_download_sustained", side_effect=fake):
+            measured = speed_probe.measure_node_speed("http://127.0.0.1:1")
+        self.assertEqual((measured["status"], measured["verdict"]), ("target_rate_limited", "keep"))
+        self.assertIsNone(speed_probe.speed_drop_reason(measured))
+        self.assertFalse(speed_probe.speed_qualified(measured))
+
+
 if __name__ == "__main__":
     unittest.main()

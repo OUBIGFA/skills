@@ -344,6 +344,9 @@ def measure_download_sustained(
     }
 
 
+TARGET_LIMIT_STATUSES = (429, 503)
+
+
 def measure_node_speed(proxy_url, targets=None, **options):
     """
     依次尝试测速目标：目标在返回有效载荷前失败 (连不上/非二进制响应) 才换下一个；
@@ -356,8 +359,14 @@ def measure_node_speed(proxy_url, targets=None, **options):
             if attempts:
                 measured["failed_targets"] = attempts
             return measured
-        attempts.append({"target": url, "status": measured["status"], "error": measured["error"]})
+        attempts.append({"target": url, "status": measured["status"], "error": measured["error"],
+                         "http_status": measured.get("http_status")})
     measured["failed_targets"] = attempts[:-1]
+    if any(a["http_status"] in TARGET_LIMIT_STATUSES for a in attempts):
+        # 测速站限流 (429/503) 是目标侧状态，不代表节点速度：记为保留，不授予 Key/Fast，也不据此淘汰
+        measured.update(status="target_rate_limited", verdict="keep",
+                        reason="测速目标限流 (HTTP " + "/".join(str(a["http_status"]) for a in attempts
+                                                           if a["http_status"] in TARGET_LIMIT_STATUSES) + ")")
     return measured
 
 
