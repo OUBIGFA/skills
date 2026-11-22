@@ -7,7 +7,7 @@
 1. 默认合流模式 (优先保留目标订阅的原节点以及编号):
    - 目标订阅中原有节点及其编号 100% 优先保留不改变；
    - 自动按连接身份指纹执行去重，确保底库无重复节点；
-   - 新加入的节点按国家从目标订阅已占用的空号之后或空隙中依次补最小空号 (SlotAllocator)；
+   - 新加入的节点按国家从目标订阅已占用的空号之后或空隙中依次补最小空号 (engine.naming.arrange)；
    - 合并后根据标准规则重新排序 (地区聚拢，直连在前按编号升序，落地沉底)。
 2. 中间插入模式 (--insert / --resort / --reorder-all):
    - 完全打破原有编号界限，所有节点按规则与综合能力全面重排；
@@ -23,35 +23,21 @@ import re
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .egress_geo import country_name_zh, flag_emoji, is_ip_region_inconsistent, is_google_recognized_us
 from .parsers import load_proxies
-from .renderer import (
-    build_proxy_groups,
-    clean_proxy_dict,
-    dump_yaml,
-    load_template,
-    read_template_text,
-    render_clash_config,
-    render_clash_yaml_text,
-    renumber_node_tag,
-    sort_nodes_by_region_and_landing,
-)
-from .tagger import SlotAllocator, parse_canonical_node, parse_existing_slot
+
+try:
+    from engine.naming import NamedItem, arrange, format_name, parse_name
+    from engine.render import (build_proxy_groups, clean_proxy_dict, read_template_text, render_clash_yaml_text,
+                               resort_proxies, sort_proxies)
+except ImportError:
+    from scripts.engine.naming import NamedItem, arrange, format_name, parse_name
+    from scripts.engine.render import (build_proxy_groups, clean_proxy_dict, read_template_text,
+                                       render_clash_yaml_text, resort_proxies, sort_proxies)
 
 # 确保脚本根目录在 sys.path 中以便导入 sort_nodes / common
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
-
-try:
-    from sort_nodes import detect_cc
-except ImportError:
-    def detect_cc(tag: str, node: Any = None) -> Optional[str]:
-        m = re.search(r'([\U0001F1E6-\U0001F1FF]{2})', tag)
-        if m:
-            f = m.group(1)
-            return chr(ord(f[0]) - 0x1F1E6 + ord('A')) + chr(ord(f[1]) - 0x1F1E6 + ord('A'))
-        return None
 
 try:
     from common import sig as singbox_sig
@@ -95,19 +81,12 @@ def clash_proxy_sig(p: Dict[str, Any]) -> str:
 
 
 def extract_claimed_slots(proxies: List[Dict[str, Any]]) -> Dict[str, Set[int]]:
-    """提取现有节点列表中已按国家占用的编号集合。"""
+    """提取现有节点列表中按国家已占用的编号 (只认规范名)。"""
     claimed: Dict[str, Set[int]] = defaultdict(set)
     for p in proxies:
-        name = p.get("name") or p.get("tag") or ""
-        canon = parse_canonical_node(name)
-        if canon and canon.get("slot"):
-            claimed[canon["cc"]].add(canon["slot"])
-            continue
-
-        cc = detect_cc(name, p) or "UNK"
-        slot = parse_existing_slot(name)
-        if slot and slot > 0:
-            claimed[cc].add(slot)
+        b = parse_name(p.get("name") or p.get("tag") or "")
+        if b:
+            claimed[b.cc].add(b.slot)
     return claimed
 
 
@@ -148,47 +127,45 @@ def merge_clash_proxies(base_proxies: List[Dict[str, Any]],
         "skipped": skipped
     }
 
-    if not insert_mode:
-        # === 默认模式：优先保留目标订阅的原节点以及编号 ===
-        claimed_slots = extract_claimed_slots(base_proxies)
-        allocators = {cc: SlotAllocator(slots) for cc, slots in claimed_slots.items()}
-
-        seen_names = set(p.get("name") for p in base_proxies if p.get("name"))
-
-        # 优先让统一认定的新节点排在前面分配较小空号
-        added.sort(key=lambda p: (1 if is_ip_region_inconsistent(p) else 0))
-
-        for p in added:
-            orig_name = p.get("name") or p.get("tag") or ""
-            canon = parse_canonical_node(orig_name)
-            cc = canon["cc"] if canon else (detect_cc(orig_name, p) or p.get("_cc") or "UNK")
-            if cc not in allocators:
-                allocators[cc] = SlotAllocator()
-
-            # 分配最小空号
-            inconsistent_flag = is_ip_region_inconsistent(p)
-            google_us_flag = is_google_recognized_us(p)
-            slot = allocators[cc].next_slot()
-            new_name = renumber_node_tag(orig_name, slot, is_inconsistent=inconsistent_flag, is_google_us=google_us_flag)
-            while new_name in seen_names:
-                slot = allocators[cc].next_slot()
-                new_name = renumber_node_tag(orig_name, slot, is_inconsistent=inconsistent_flag, is_google_us=google_us_flag)
-
-            seen_names.add(new_name)
-            p["name"] = new_name
-            if "tag" in p:
-                p["tag"] = new_name
-            p["slot"] = slot
-            p["assigned_slot"] = slot
-
-        # 合并并使用标准规则排位（resort=False 保留已有编号）
-        combined = list(base_proxies) + added
-        sorted_proxies = sort_nodes_by_region_and_landing(combined, resort=False)
+    combined = list(base_proxies) + added
+    if insert_mode:
+        # 中间插入模式：完全按能力与规则重排序，并从 1 重新编号
+        sorted_proxies = resort_proxies(combined)
     else:
-        # === 中间插入模式：完全按规则与能力重排序和重编号 ===
-        combined = list(base_proxies) + added
-        sorted_proxies = sort_nodes_by_region_and_landing(combined, resort=True)
-
+        # 默认模式：底库规范名节点保留原编号；新增规范名节点按国家补最小空号 (属地一致的先分配)；
+        # 非规范名节点无法还原徽章，名字原样保留
+        items = []
+        for idx, p in enumerate(combined):
+            b = parse_name(p.get("name") or p.get("tag") or "")
+            if b is None:
+                continue
+            is_base = idx < len(base_proxies)
+            items.append(NamedItem(badges=b, payload=p, orig_index=idx, prior_slot=b.slot if is_base else None,
+                                   inconsistent=bool(p.get("_is_geo_inconsistent") or b.goai)))
+            if not is_base:
+                b.slot = None
+        for it in arrange(items, resort=False):
+            name = format_name(it.badges)
+            if it.orig_index >= len(base_proxies):
+                it.payload["name"] = name
+                if "tag" in it.payload:
+                    it.payload["tag"] = name
+        # 非规范名的新节点无法还原徽章：保留原名，只按其国旗所属国家追加最小空号，避免与底库重名
+        from engine.naming import SlotAllocator
+        from engine.render import _loose_badges
+        claimed = defaultdict(set)
+        for it in items:
+            claimed[it.badges.cc].add(it.badges.slot)
+        allocators = {}
+        for p in combined[len(base_proxies):]:
+            name = p.get("name") or p.get("tag") or ""
+            if parse_name(name) is None and not re.search(r"_\d+(?:_|$)", name):
+                cc = _loose_badges(name).cc
+                slot = allocators.setdefault(cc, SlotAllocator(claimed[cc])).next_slot()
+                p["name"] = f"{name}_{slot}"
+                if "tag" in p:
+                    p["tag"] = p["name"]
+        sorted_proxies = sort_proxies(combined)
     stats["total_count"] = len(sorted_proxies)
     return sorted_proxies, stats
 

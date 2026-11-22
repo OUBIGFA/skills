@@ -339,7 +339,10 @@ def parse_singbox_outbound(outbound):
         return None
     if o_type == "wireguard":
         from .clash_to_singbox import migrate_legacy_wireguard
-        from .renderer import _singbox_wireguard_endpoint_to_clash
+        try:
+            from engine.render import _singbox_wireguard_endpoint_to_clash
+        except ImportError:
+            from scripts.engine.render import _singbox_wireguard_endpoint_to_clash
         return _singbox_wireguard_endpoint_to_clash(migrate_legacy_wireguard(outbound))
     name = outbound.get("tag") or f"{o_type}_{outbound.get('server')}:{outbound.get('server_port')}"
     server = outbound.get("server")

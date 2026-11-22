@@ -523,7 +523,7 @@ proxies:
         self.assertEqual(mock_web_api.call_args.kwargs.get("token"), new_jwt)
 
     def test_deduplicate_and_sort_prioritizes_focus_regions_and_quality_hints(self):
-        from core.egress_geo import classify_candidate_focus, summarize_candidate_focus
+        from engine.regions import classify_candidate_focus, summarize_candidate_focus
         raw_proxies = [
             {"name": "🇮🇷 IR_bulk_hy2", "type": "hysteria2", "server": "9.9.9.1", "port": 443, "password": "p1"},
             {"name": "generic_unnamed_vless", "type": "vless", "server": "9.9.9.2", "port": 443, "uuid": "u2"},

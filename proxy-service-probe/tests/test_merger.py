@@ -132,7 +132,7 @@ class MergerTests(unittest.TestCase):
         """测试写入实际 Clash YAML 文件的端到端合流流程。"""
         import yaml
         from core.merger import merge_into_target_file
-        from core.renderer import BUNDLED_TEMPLATE, read_template_text
+        from engine.render import BUNDLED_TEMPLATE, read_template_text
 
         with tempfile.TemporaryDirectory() as td:
             base_file = os.path.join(td, "target_base.yaml")
@@ -171,7 +171,7 @@ class MergerTests(unittest.TestCase):
         """测试 Clash YAML 在 apply=False 预览模式下正常工作，不触发 NameError 且不修改目标文件。"""
         import yaml
         from core.merger import merge_into_target_file
-        from core.renderer import BUNDLED_TEMPLATE, read_template_text
+        from engine.render import BUNDLED_TEMPLATE, read_template_text
 
         with tempfile.TemporaryDirectory() as td:
             base_file = os.path.join(td, "target_base.yaml")

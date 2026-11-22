@@ -107,6 +107,24 @@ class TestResidential(unittest.TestCase):
         self.assertEqual(residential_tier(ev(reputation=rep("Level 1: True Residential", 90), shield=cf)),
                          (False, True, False))
 
+    def test_network_layer_detection_ignores_upstream_labels(self):
+        # 上游自标“HiNet家宽”但实测机房：无 🏠/_ISP，信誉达标给 ♥️；无自标但实测中华电信动态 PTR：🏠
+        dc = ev(proxy={"name": "台湾_HiNet原生家宽_01", "type": "vless", "tls": True}, cc="TW",
+                ip_info={"asn": "AS14061", "isp": "DigitalOcean, LLC",
+                         "flags": {"datacenter": True, "hosting": True, "isp": False, "residential": False}},
+                reputation={"score": 90, "status": "observed"})
+        self.assertEqual(residential_tier(dc), (False, False, True))
+        home = ev(cc="TW", ip_info={"asn": "AS3462", "isp": "Chunghwa Telecom Co., Ltd.",
+                                    "ptr": "114-32-10-1.dynamic-ip.hinet.net",
+                                    "flags": {"datacenter": False, "hosting": False, "isp": True, "residential": True}},
+                  reputation={"score": 90, "status": "observed"})
+        self.assertEqual(residential_tier(home), (True, False, True))
+
+    def test_cf_mitigated_strips_heart_not_sparkle(self):
+        b = decide(ev(shield={**GOOD_SHIELD, "cf_mitigated": True}), None, Options())
+        self.assertTrue(b.sparkle)
+        self.assertFalse(b.high_quality)
+
     def test_iplc_suppresses_isp(self):
         self.assertEqual(residential_tier(ev(iplc=True, reputation={"status": "observed", "score": 60,
                                                                     "residential_level": "Level 1: True Residential"})),

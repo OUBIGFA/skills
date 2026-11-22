@@ -13,8 +13,7 @@ from copy import deepcopy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.parsers import load_proxies
 from core.clash_to_singbox import convert_clash_proxies
-from core.renderer import convert_singbox_to_clash_yaml, export_clash_yaml
-from core.singbox_runner import make_standard_singbox_config
+from engine.render import convert_singbox_to_clash_yaml, export_clash_yaml, make_standard_singbox_config
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -81,8 +80,8 @@ def convert_file_to_dual(input_path, output_json=None, output_yaml=None, front_p
     if not proxy_objs:
         raise ValueError("输入中没有可转换的代理节点")
 
-    from core.renderer import sort_nodes_by_region_and_landing
-    sorted_proxies = sort_nodes_by_region_and_landing(proxy_objs)
+    from engine.render import sort_proxies
+    sorted_proxies = sort_proxies(proxy_objs)
     qualified_tags = [p["tag"] for p in sorted_proxies]
     sparkle_tags = [p["tag"] for p in sorted_proxies if "✨" in p.get("tag", "")]
 

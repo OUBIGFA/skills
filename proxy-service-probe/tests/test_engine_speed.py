@@ -25,7 +25,7 @@ from engine.speed import (default_criteria, measure_download_sustained, measure_
                               measure_with_retry, apply_speed_result, speed_qualified, steady_stats,
                               steady_verdict)
 from engine.speed import PROFILES, apply_profile, detect_profile, validate_speed_options
-from core import mihomo_runner
+from engine import kernels as mihomo_runner
 
 CHUNK = 16 * 1024
 MBPS = 125_000  # bytes/s

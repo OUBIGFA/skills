@@ -172,7 +172,7 @@ def main():
     print(f'[*] 底库目标文件: {base_path} ({"Clash YAML" if is_clash_yaml else "sing-box JSON"})')
 
     if is_clash_yaml:
-        from core.renderer import read_template_text
+        from engine.render import read_template_text
         _, _, base_data = read_template_text(base_path)
         base_proxies = base_data.get("proxies") or []
         print(f'[*] 底库现有节点: {len(base_proxies)} 个')

@@ -12,9 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.egress_geo import (fetch_evidence, normalize_country_code, parse_gemini_region,
-                             probe_egress, probe_geolocation, public_ip)
-from core.mihomo_runner import detect_physical_interface, find_mihomo_bin, node_listeners
+from engine.egress import fetch_evidence, parse_gemini_region, probe_egress, probe_geolocation, public_ip
+from engine.kernels import detect_physical_interface, find_mihomo_bin, node_listeners
+from engine.regions import normalize_country_code
 from core.parsers import load_proxies
 
 
