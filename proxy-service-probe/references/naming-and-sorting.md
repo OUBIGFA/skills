@@ -1,6 +1,6 @@
 # 打标、编号与排序规则
 
-本文件承接 `SKILL.md` 的命名契约细节。标签判据（测速、免盾、AI、信誉）见 [testing-criteria.md](testing-criteria.md)，属地认定见 [geolocation.md](geolocation.md)，策略组成员见 [config-rendering.md](config-rendering.md)。实现以 `scripts/core/tagger.py` 与 `scripts/core/renderer.py` 为准。
+本文件承接 `SKILL.md` 的命名契约细节。标签判据（测速、免盾、AI、信誉）见 [testing-criteria.md](testing-criteria.md)，属地认定见 [geolocation.md](geolocation.md)，策略组成员见 [config-rendering.md](config-rendering.md)。实现以 `scripts/engine/verdict.py`（徽章判定）、`scripts/engine/naming.py`（命名、编号、排序）与 `scripts/engine/render.py`（策略组）为准。
 
 ## 1. 命名结构
 
@@ -16,7 +16,7 @@
 
 | 徽章 | 授予条件 | 互斥与剥离 |
 |---|---|---|
-| `✨️` | AI 全通 + Groq + YouTube 免登实播 + WAF 免盾分数与直通站数达标 + 丢包率达标（阈值以代码为准） | 中度丢包、送中/受限污染或 `[⚡WARP]` 套壳时剥离 |
+| `✨️` | AI 全通 + Groq + YouTube 免登实播 + 免盾通过且 WAF ≥ 85、≥ 4 站 PASS + 丢包率 < Key 丢包门槛 | 中度丢包、送中/受限污染或 `[⚡WARP]` 套壳时剥离；cf-mitigated 不影响 ✨️ |
 | `🏠` | 真实网络层检测为 Level 1 原生家宽（严禁采信上游节点名自标家宽），且综合信誉达标、无 cf-mitigated 硬拦截、出口稳定无污染 | 与 ♥️ 互斥；Level 1 但信誉未达标改为 `_ISP` 后缀；不参与 `Key` 评选 |
 | `♥️` | 非家宽节点，综合信誉达标、无 cf-mitigated 硬拦截、出口稳定 | Level 3 住宅代理池、带 `_⚠️CN` 或 `[⚡WARP]` 等污染标记不授予 |
 | `❇️` | OpenAI + Claude + Gemini + Hugging Face + Grok 全通，出口稳定非送中 | OpenAI Sentinel 判定重度降智（`DEGRADED_HEAVY`）或 `_⚠️` 送中污染时剥离（`[⚡WARP]` 保留 `❇️`） |
@@ -32,7 +32,7 @@
 - 出口：真实出网，且不与本机跑机基线 IP 重合。
 - 测速与直连复核：必须主动完整测速达标，并通过最终物理直连复核。
 - 丢包：测活与复核丢包率均低于 `--key-max-loss-rate` 阈值（以代码默认值为准）。
-- 全量授予与排序打分：默认**不设总量、单国或单服务器配额上限**——只要满足上述全部准入条件的直连达标节点（**包含带有 `_⚠️CN` 等地理污染标记的节点**）全部授予 `Key`（带 `_USAI` 的美国节点改用 `Free`）；同时仍按协议安全等级 + 高速直连核心区首选（`HK/TW/JP/SG` 最高加权，次级亚太 `KR` 次之）+ 速度 + 延迟 + 低丢包计算评分用于前置排序（地理污染轻微降权，实现见 `scripts/core/key_evaluator.py`）。
+- 全量授予与排序打分：默认**不设总量、单国或单服务器配额上限**——只要满足上述全部准入条件的直连达标节点（**包含带有 `_⚠️CN` 等地理污染标记的节点**）全部授予 `Key`（带 `_USAI` 的美国节点改用 `Free`）；同时仍按协议安全等级 + 高速直连核心区首选（`HK/TW/JP/SG` 最高加权，次级亚太 `KR` 次之）+ 速度 + 延迟 + 低丢包计算评分用于前置排序（地理污染轻微降权，实现见 `scripts/engine/verdict.py`）。
 
 ## 4. 后缀
 

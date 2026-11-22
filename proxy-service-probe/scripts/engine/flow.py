@@ -11,14 +11,14 @@
   4. 汇总：统一判定层给出徽章 → Key 复核与授予 → 落地测速与前置池核验 → 编号命名 → 导出。
 所有对外网络操作都经 Probes 注入，流程测试用本地函数替换，不访问外网。
 """
-import os
+
 import re
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, fields, replace
 from typing import Callable
 
 from . import egress as egress_mod

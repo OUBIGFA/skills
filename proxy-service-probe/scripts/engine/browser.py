@@ -111,7 +111,6 @@ async def _probe_one_browser(browser, proxy_url, target, wait_sec=8):
         resp = await page.goto(target["url"], timeout=15000, wait_until="domcontentloaded")
         status = resp.status if resp else 0
         content = await page.content()
-        lower = content.lower()
 
         classified = classify_http_response(status, resp.headers if resp else {}, content, target)
         if classified["status"] == "challenge":
@@ -120,7 +119,6 @@ async def _probe_one_browser(browser, proxy_url, target, wait_sec=8):
             while time.monotonic() - start_wait < wait_sec:
                 await asyncio.sleep(1.0)
                 content = await page.content()
-                lower = content.lower()
                 if classify_http_response(200, {}, content, target)["status"] == "passed":
                     return {"status": "auto_passed", "reason": "challenge_resolved", "method": "browser"}
             return {"status": "challenge", "reason": "challenge_persisted", "method": "browser"}

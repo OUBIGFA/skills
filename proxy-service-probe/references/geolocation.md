@@ -2,7 +2,7 @@
 
 ## 范围
 
-`core/egress_geo.py` 是 `probe_services.py`、`probe_singbox.py` 和 `audit_geolocation.py` 的共享控制点。本次升级不改订阅、不测速，不以旧节点国旗、服务器入口 IP、ASN 注册国或 CDN 接入机房作为属地真值。
+`scripts/engine/egress.py` 是 `probe_services.py`、`probe_singbox.py` 和 `audit_geolocation.py` 的共享控制点。本次升级不改订阅、不测速，不以旧节点国旗、服务器入口 IP、ASN 注册国或 CDN 接入机房作为属地真值。
 
 ## 开源参考与活跃度核验
 

@@ -22,6 +22,7 @@ import requests
 
 from .regions import (RESTRICTED_POISON_COUNTRIES, alpha3_to_alpha2, country_name_zh, flag_emoji,
                       normalize_country_code)
+from geodata import COLO  # noqa: E402  (engine.regions 已把 scripts 目录加入 sys.path)
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 GEMINI_REGION_PATTERN = re.compile(r',\s*2,\s*1,\s*200,\s*\\*"([A-Z]{3})\\*"')

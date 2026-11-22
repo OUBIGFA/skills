@@ -6,10 +6,18 @@
 
 ## 0. 测活与丢包抖动 (Liveness & Packet Loss)
 
-- 轮换 Google / Cloudflare / Apple 204 三端点轻量采样（次数以 `--loss-samples` 代码默认值为准），记录握手延迟、平均延迟、抖动（`jitter_ms`）与丢包率；起始连续失败达代码熔断次数即熔断。
-- 丢包率超过淘汰上限（`--max-loss-rate`，以代码默认值为准）判定不可用并淘汰。
-- 丢包率处于中度丢包区间（介于 `--key-max-loss-rate` 与 `--max-loss-rate` 之间）：保留可用，但不可作 Key 前置，并剥离 ✨️。
-- 丢包率低于 `--key-max-loss-rate` 才具备 Key/✨️ 资格；需前置的落地按前置丢包率升序、延迟升序择优选前置。
+实现见 `scripts/engine/liveness.py` 与 `scripts/engine/flow.py`。
+
+- **门禁**：每个节点只发 1 次请求 `https://www.gstatic.com/generate_204`，状态码必须正好是 204（劫持页、门户页的 200 不算通过），超时 5 秒，并发 `--alive-workers`（默认 64）。门禁只决定节点是否继续，不计入丢包率。
+- **门禁失败**：低并发（8）长超时（10 秒）再复测 1 次，补救高并发误伤的 UDP 类节点；本地同时经最多 3 个已判活前置各单次探测（见 §5.5）。死节点总成本为 1 次门禁 + 1 次复测。
+- **采样**：门禁通过后采 `--loss-samples` 次（默认 10），轮换 Google / Cloudflare / Apple 三个端点；Google、Cloudflare 必须返回 204，Apple 必须返回 200 且正文含 `Success`。每个端点交替发“新建连接”与“复用连接”两种请求：
+  - `handshake_ms`：新建连接耗时中位数（含经代理的 TCP/TLS 握手）；
+  - `delay_ms`：复用连接 RTT 中位数，作为节点延迟；
+  - `jitter_ms`：复用连接 RTT 的四分位距，不混入握手开销；
+  - `loss_rate`：失败次数 / 实际发送次数；起始连续 5 次失败且无成功时提前熔断。
+- 丢包率 ≥ `--max-loss-rate`（默认 50%）淘汰；门禁通过但采样高丢包的节点直接淘汰，不再进入经前置探测。
+- 丢包率介于 `--key-max-loss-rate`（默认 20%）与 `--max-loss-rate` 之间：保留可用，但不可作 Key，并剥离 ✨️。
+- **Key 复核**：测速达标的直连候选在评 Key 前再采样一次，与首轮样本**合并计数**后重算丢包率（不取两轮最大值）；复核本身判死或合并丢包率 ≥ `--key-max-loss-rate` 时取消 Key 资格。
 
 ---
 
@@ -58,7 +66,7 @@
   - **Level 2: 商用/机房双 ISP (Commercial Dual-ISP)**：真实网络层检测属于 ISP 机构或具备双 ISP/住宅属性，但位于 IDC 托管环境或缺乏民用动态 PTR。**严禁授予 `🏠` 徽章，统一授予纯英文 `_ISP` 后缀**。
   - **Level 3: 住宅代理池 (Residential Proxy)**：高危轮换池或黑灰产代理。**剥离 `🏠` 与 `♥️` 资格**，列入风控警告池。
   - **Level 4: 数据中心/机房 (Datacenter / Hosting)**：纯机房/云商节点，不带家宽相关标记。
-- **综合信誉评分计算模型 (Composite Reputation Score, 实现见 `scripts/core/reputation_engine.py`)**：
+- **综合信誉评分计算模型 (Composite Reputation Score, 实现见 `scripts/core/reputation_engine.py`，徽章判定见 `scripts/engine/verdict.py` 的 `residential_tier`)**：
   $$\text{Score} = \text{Base} - \text{Penalty}_{\text{Fraud}} - \text{Penalty}_{\text{Abuse}} - \text{Penalty}_{\text{DC}} - \text{Penalty}_{\text{Blacklist}} + \text{Bonus}_{\text{CleanRes}}$$
   - 各项扣分/加分系数（Scamalytics 欺诈分、AbuseIPDB 滥用分、纯机房扣分、DNSBL 黑名单扣分、纯净 Level 1 家宽奖励）与封顶规则均以 `scripts/core/reputation_engine.py` 代码为准。
 
@@ -72,7 +80,7 @@
 |---|---|---|---|
 | **ChatGPT (OpenAI)** | 1. 合规接口：`https://api.openai.com/compliance/cookie_requirements`<br>2. 状态接口：`https://ios.chat.openai.com/public-api/mobile/server_status/v1` (UA: `ChatGPT/1.2024.000`)<br>3. 模型接口：`https://api.openai.com/v1/models` | 合规接口返回 `200` 且正文含 `cookie_consent_required` 证明地区允许；且状态接口返回 `200` 或模型接口返回 `401`（未授权证明连通）即判定解锁。 | 合规接口返回 `403 unsupported_country_region_territory` 为地区封锁。 |
 | **Claude (Anthropic)** | 模型端点：`https://api.anthropic.com/v1/models` | 返回 `401`（Unauthorized）或 `200` 即判定解锁（证明成功到达模型网关）。 | 返回 `403` 且正文含 `Request not allowed` 判定为地区封锁。 |
-| **Gemini (Google)** | 页面端点：`https://gemini.google.com/` | 正文解析到标志 `[45631641,null,true]` 且地区非大陆（非 `CN`/`CHN`）。 | 正文含可用性标志为 `false`、正文包含 `not supported in your country` 或地区码为 `CN`。 |
+| **Gemini (Google)** | 页面端点：`https://gemini.google.com/` | 页面可用性标记 `45631641` 为 `true` 且非送中。标记缺失记未知，不通过（不按地区码推断可用）。 | 标记为 `false`、或 Google 观测地区为 `CN`。 |
 | **Groq** *(新增)* | 1. `https://console.groq.com/`<br>2. `https://chat.groq.com/`<br>3. `https://api.groq.com/openai/v1/models` | Console 与 Chat 均返回 `200` 且无阻断正文；模型接口返回 `401`（未授权提示 `invalid_api_key`）或 `200`。 | 任一端点返回 `403` 且正文含 `Access denied. Please check your network settings.`，或遭遇 Cloudflare 质询盾。 |
 | **Hugging Face** *(新增)* | 1. `https://huggingface.co/`<br>2. `https://huggingface.co/api/models?limit=1` | 首页返回 `200` 且含 `huggingface` 特征；且轻量 API 返回 `200` 并成功解析模型数据 JSON。 | 状态码 `403`、`1020`、出现 Cloudflare 质询拦截特征或 GFW SNI 重置。 |
 | **Grok (xAI)** *(新增)* | 1. `https://grok.com/`<br>2. `https://api.x.ai/v1/models` | `grok.com` 返回 `200` 且正文含 `cdn.grok.com` 或 `grok` 标志；无 CF 质询头；模型接口返回 `401`（未授权提示 `No credentials presented`）或 `200`。 | 超时（GFW 阻断）、返回 `403`/`451`、或响应含 `cf-mitigated: challenge` / `Just a moment` / `not available in your region`。 |
@@ -101,7 +109,7 @@
 - **双向出口复核（Double Egress Check）**：
   - 播放前：浏览器 Context 访问出口检测接口，确认当前浏览器 IP 确实等于被测节点 IP。
   - 播放后：再次核对浏览器出口 IP，前后任一缺失、变化或与节点 IP 不符都判 `browser_egress_unverified`；不从 HTML 错误页中抽取 IP。回显站失败时尝试独立 HTTPS 端点，并记录 `youtube_details.egress`。
-- **通过标准**：按代码要求实播通过足够数量的独立样本视频。
+- **通过标准与耗时预算**：2 个独立样本视频各健康播放 ≥ 10 秒。单节点总预算 75 秒（含前后出口复核），按剩余预算分配每个视频的等待时间（单个最长 20 秒）；前两个都失败、已不可能凑够 2 个通过时立即停止。浏览器为常驻 Chromium 池（每个服务工作线程 1 个，每 50 个节点重启），每个节点独立 context，YouTube 与浏览器免盾并行（实现见 `scripts/engine/browser.py`）。
 
 ---
 
@@ -116,11 +124,11 @@
   - **阶段一**：响应头毫秒级短路判定（0 KB Body 下载），命中 `cf-mitigated: challenge` 或 Google `/sorry/` 立即关闭流；
   - **阶段二**：流式截断下载（最多仅读前 16KB），单节点 5 站并发总耗时控制在 350ms–550ms。
 - **异构五站探针矩阵与四级灰度赋分 (满分 100 分，每站 20 分)**：
-  1. **OpenAI Sentinel (AI 算力盾)**：POST `https://chatgpt.com/backend-api/sentinel/chat-requirements`，解析 `proofofwork.difficulty` 十六进制阈值（`>= 0x0ffff` 满血 20分，`0x00010 <= diff < 0x0ffff` 12分，`< 0x00010` 坐实降智惩罚 6分，拦截 0分）；
+  1. **OpenAI Sentinel (AI 算力盾)**：POST `https://chatgpt.com/backend-anon/sentinel/chat-requirements`（匿名会话，带随机 `oai-device-id`；读取上限 256 KB，响应约 90 KB），解析 `proofofwork.difficulty` 十六进制阈值（`>= 0x0ffff` 满血 20分，`0x00010 <= diff < 0x0ffff` 12分，`< 0x00010` 坐实降智惩罚 6分，拦截 0分）；
   2. **Google & YouTube (reCAPTCHA Enterprise)**：Google 搜索 429//sorry/ 拦截 + YouTube 登录/机器人墙（`Sign in to confirm you’re not a bot`）扫描；
   3. **Reddit Fastly (严苛机房 ASN 盾)**：`/r/all/top.json` 数据直通 (20分) vs 403 `Blocked by network security` 硬拦截 (0分)；
   4. **TikTok / X Social (商业社媒反爬)**：会话建立直通 (20分) vs 滑块验证码 `verify-bar` / `captcha` (6分)；
-  5. **Cloudflare Strict & Trace (CF 官方挑战头与套壳核验)**：严格站无 `cf-mitigated` 挑战 (15分) + `1.1.1.1/cdn-cgi/trace` 原生出口 `warp=off` (5分)；检测到 `warp=on/plus` 扣 8 分并标记套壳。
+  5. **Cloudflare Strict & Trace (CF 官方挑战头与套壳核验)**：严格站无 `cf-mitigated` 挑战 (15分) + `1.1.1.1/cdn-cgi/trace`（失败时用 `www.cloudflare.com/cdn-cgi/trace`）原生出口 `warp=off`；两者都取不到时 WARP 状态记未知，判定层沿用原名标记 (5分)；检测到 `warp=on/plus` 扣 8 分并标记套壳。
 - **免盾综合得分 (WAF Shield Score) 与徽章授权**：
   - **`[✨️]` 综合全通徽章**：必须满足 WAF Shield Score 与直通站数达标（以代码为准）+ AI 全通 + Groq 解锁 + YouTube 免登实播 + 丢包率达标；
   - **`[❇️]` AI 服务徽章**：AI 五平台全通 + OpenAI Sentinel **无高危降智惩罚**（未判定为 `DEGRADED_HEAVY`）；
@@ -131,12 +139,11 @@
 ## 5. 国际流媒体与带宽防断流检测
 
 ### 5.1 国际流媒体
-- **Netflix (奈飞)**：
-  - 请求非自制剧页面 `https://www.netflix.com/title/81280792` 或 `https://www.netflix.com/title/80018499`。
-  - 状态码返回 `200` 判定为解锁；返回 403/404/重定向登录判定为仅解锁自制剧或未解锁。
+- **Netflix (奈飞)**（依据 lmc999/RegionRestrictionCheck，实现见 `scripts/engine/services.py`）：
+  - 依次请求两部授权片 `https://www.netflix.com/title/81280792`（LEGO Ninjago）与 `https://www.netflix.com/title/70143836`（Breaking Bad），**跟随跳转**（非美国地区先 301 到 `/xx-yy/title/...`）。
+  - 任一部返回 200、最终地址含 `/title/` 且正文不含 `Oh no!` → 授 `_NF`；两部都显示 `Oh no!` → 仅自制剧，不授 `_NF`；均为 403/451 → 封锁。
 - **Disney+ (迪士尼)**：
-  - 请求 `https://www.disneyplus.com/`。
-  - 状态码返回 `200`, `301`, `302` 且页面正文不含 `not available` 或 `unsupported` 判定为解锁。
+  - 请求 `https://www.disneyplus.com/` 并跟随跳转；最终地址含 `unavailable` 或 `preview` → 不可用；403/451 → 封锁；正文含 `not available in your region` → 不可用；其余 200 → 授 `_D+`。
 
 ### 5.2 默认流式下载防断流快检 (Stall Check)
 - **非主动模式默认行为**：
@@ -182,14 +189,14 @@ Key 节点是专门用于在落地节点（`_Lnd`/`_USAI`）建立多跳链路�
   - 全部服务与测速阶段完成后，对具备前置资格且测速达标的直连候选执行**最终物理直连复核**，淘汰仅在初测瞬间连通或复核高丢包的不稳定节点。
 - **丢包与稳定性硬门槛**：
   - 测活与复核丢包率均必须低于 `--key-max-loss-rate`（超出阈值严禁充当 Key 前置跳板）。
-- **加权评分模型（实现见 `scripts/core/key_evaluator.py`）与配额**：
-  - 按**协议安全等级**（`tls-tcp` > `self-enc` > `cdn-plain` > `udp`）+ **高速直连核心区首选加分**（`HK/TW/JP/SG` 首选 `+8.0`，次级亚太 `KR` `+5.0`）+ **速度得分** + **延迟得分** + **低丢包稳定性加分**（以及地理污染轻微降权）综合计算（具体权重、满分与折算公式以 `scripts/core/key_evaluator.py` 代码为准）；
-  - 综合评分前 N 名授予 `is_key = True`（美国 `_USAI` 节点显示为 `Free` 前缀），并施加单国家配额与单服务器多样性配额（默认同国同服限 1、全局同服最多 `per_server_cap=2`，池子不足时再按评分补齐）。
+- **授予与排序评分（实现见 `scripts/engine/verdict.py`）**：
+  - 满足全部准入条件的直连节点**全部**授予 `Key`（美国 `_USAI` 节点显示为 `Free`），不设总量、单国或单服务器配额；
+  - 评分只用于前置组排序：**协议安全等级**（`tls-tcp` > `self-enc` > `cdn-plain` > `udp`）+ **核心区加分**（`HK/TW/JP/SG` `+8.0`，`KR` `+5.0`）+ **速度得分** + **延迟得分** + **低丢包加分**，地理污染 `-2.0`；
   - **默认重点地区汇总**：全量检测汇总表与 JSON 报告 `focus_summary` 自动单列 **高质量美国节点（`US`）** 与 **高速直连亚太节点（`HK/TW/JP/SG`）** 实测产出，长期自动生效，无需每次提醒。
 
 ### 5.5 直连 / 需前置节点区分与落地测试（两条流水线一致）
-- **首轮测活**：全部节点直连并发探测，每节点轮换 Google/Cloudflare/Apple 204 三端点采样（第 1 轮与第 3 轮及以后强制 `Connection: close` 建立全新 TCP/TLS 隧道，第 2 轮保活供第 3 轮采集 1-RTT 延迟；采样次数、连续失败熔断次数与丢包淘汰线以代码为准）；原 `dialer-proxy` / `detour` 在临时直连监听中剥离。
-- **第二轮**：首轮直连不通的节点按代码并发度与放宽超时（`RECHECK_DIRECT_TIMEOUT`）低并发直连复测，同时在本地经多个不同服务器（优先按 `server` 主机名去重）的已判活非家宽前置探测。前置须具备协议资格、非落地且非 `🏠` 真家宽，按延迟择优；UDP 节点优先用支持 UDP 的前置。云端或 `--no-landing-probe` 不做链式探测。
+- **首轮测活**：见 §0 门禁与采样；原 `dialer-proxy` / `detour` 在临时直连监听中剥离。
+- **第二轮**：门禁失败的节点以低并发（8）、长超时（10 秒）直连复测 1 次；同时（仅本地）经最多 3 个不同服务器（优先按 `server` 主机去重）的已判活前置**各单次**门禁探测，任一前置测通即经它采样。前置须具备协议资格、非落地、非 `🏠` 真家宽且非 WARP（按本轮证据判断，不看节点原名），按丢包率、延迟择优；UDP 节点优先用支持 UDP 的前置。云端或 `--no-landing-probe` 不做链式探测。
 - **等待直连复测结论后定性**：无论输入原名/配置是否声明为落地（`_Lnd` / `dialer-proxy`），第二轮一律等待低并发直连复测出结论；直连复测通过则判 `path=direct`、`is_landing=False` 并移除旧 `_Lnd` 与 `dialer-proxy`；仅当直连复测确认不通且经前置测通时，才设置 `path=front`、`is_landing=True` 并立即执行完整服务检测；该前置拿不到公网出口时换剩余备用前置（上限以代码为准）。实际前置写入 `front_node`，回退写入 `front_attempts`。
 - **落地下载测速**：等待直连测速（含空闲重测）与出口证据，按 Key 候选档 → 备用档（门槛以代码为准）评分选多个不同服务器前置；经某前置没有样本时换下一个，成功前置写入 `speed_front_node`。没有合格前置则明确记为跳过，不能伪称已测速。
 - **统一核对**：服务、测速结束后核验出口与本机/服务前置是否重合，再淘汰并评 Key。实测落地即使原名无 `_Lnd` 也绝不能成为 Key。经最终入选 Key 的前置测得低速按同一门槛淘汰；经非 Key 前置时只记录链路速度，不将前置瓶颈归咎于落地。
@@ -211,12 +218,12 @@ Key 节点是专门用于在落地节点（`_Lnd`/`_USAI`）建立多跳链路�
 ### 6.2 标签位解析
 1. **国旗 Emoji**：根据 `geo_decision.cc` 生成。送中节点保留已确认的实际属地并附 `_⚠️CN`；普通强分歧/证据不足用 `🏳️ 未知`，不拿原名当检测结论。
 2. **前置能力徽章（国旗后、国名前，严格有序: ✨️ > 🏠 / ♥️ > ❇️ > Key > Fast）**：
-   - **`✨️`**：综合全通能力徽章（必须同时满足：① AI五大全通 + Groq解锁；② YouTube 免登录实播通过；③ 免盾达成：WAF Shield Score >= 85 且至少 4 站完美直通；④ 测活丢包率 < 20%）。
+   - **`✨️`**：综合全通能力徽章（必须同时满足：① AI 五大全通 + Groq 解锁；② YouTube 免登录实播通过；③ 免盾通过且 WAF Shield Score ≥ 85、至少 4 站 PASS；④ 丢包率 < `--key-max-loss-rate`；⑤ 非 WARP、非送中）。cf-mitigated 不影响 ✨️，只影响 🏠 / ♥️。某一组成项本轮未测时（如 `--no-browser`），只有原名已带 ✨️ 且其余已测项全部通过才保留。
    - **`❇️`**：AI 五大核心全解锁（OpenAI + Claude + Gemini + HuggingFace + Grok 均通过），且 OpenAI Sentinel 未判定重度降智。
    - **🏠**：优质家宽专属徽章（具备真实家宽/双ISP特征且综合信誉分 >= 80，无任何 cf-mitigated 硬拦截，与 ♥️ 严格互斥；低分家宽剥离 🏠 改用纯英文 _ISP 后缀，专线家宽只保留 _IPLC）。
    - **♥️**：高信誉机房 IP（具备普通机房属性且综合信誉分 >= 80，无任何 cf-mitigated 硬拦截，与 🏠 严格互斥；送中/污染节点不授予）。
    - **`Key` / `Free`**：评选出的优质直连前置跳板节点。**只有具备“USAI”后缀的美国节点才将 Key 前缀改为 Free 前缀，Free 前缀继承美国节点的 Key 前缀的所有权重**（排序顺位、前置跳板入组资格等完全一致），其他符合 Key 标准的美国节点以及非美节点继续正常使用 Key 前缀。
-   - **`Fast`**：主动完整测速达到 Key/Fast 级（稳态 >= 12 Mbps 且最低 >= 6 Mbps）但未被选为 Key/Free 的节点（如 HTTP 高速节点、超出国家配额的节点）。
+   - **`Fast`**：主动完整测速达到 Key/Fast 级（稳态与最低速度达标，门槛以代码为准）但不具备 Key/Free 资格的节点（落地、`🏠` 真家宽、`http`/`https`/`socks`/`socks5`、WARP、高丢包或直连复核未通过）。
    - *注：`Key`/`Free` 与 `Fast` 严格互斥，优先授予 `Key`/`Free`；3 秒防断流快检、未开启测速或未达标节点不带 Key/Free/Fast 标签。*
 3. **国家中文名称**：标准简体中文名称（如 `美国`, `日本`, `香港`, `新加坡`, `德国` 等）。
 4. **序号（`Slot`）**：
