@@ -180,6 +180,9 @@ class ProbeRun:
         self.sched = None
         self._baseline = None
         self.browser = None
+        # 出口核验专用线程池：测活结论在主线程汇总，核验若放在主线程会串行化 (实测每分钟仅约 10 个节点)
+        self.egress_pool = None
+        self.egress_futures = []
 
     # ---- 基础设施 ----
     def log(self, message):
@@ -297,7 +300,7 @@ class ProbeRun:
         row["proxy"].pop("detour", None)
         self.log(f"[测活✓] {self.label(row)}: 直连 {live.delay_ms or 0:.0f}ms (丢包 {live.loss_rate:.0f}%"
                  f", 抖动 {live.jitter_ms or 0:.0f}ms){note}")
-        self.verify_egress(row)
+        self.egress_futures.append(self.egress_pool.submit(self.verify_egress_safe, row))
 
     def run_second_round(self, stack, dead):
         if not dead:
@@ -389,7 +392,7 @@ class ProbeRun:
                    liveness={**live.to_dict(), "first_round": row.get("first_gate")})
         row["proxy"].update(_is_landing=True, path="front")
         self.log(f"[测活✓] {self.label(row)}: 直连不通，经前置 {row['front_node']} 测通 {live.delay_ms or 0:.0f}ms (落地)")
-        self.verify_egress(row)
+        self.egress_futures.append(self.egress_pool.submit(self.verify_egress_safe, row))
 
     # ---- 阶段 2/3: 出口、服务、测速 ----
     def resources(self, row, front_idx=None):
@@ -397,6 +400,12 @@ class ProbeRun:
         if front_idx is not None:
             keys.add(("node", front_idx))
         return keys
+
+    def verify_egress_safe(self, row):
+        try:
+            self.verify_egress(row)
+        except Exception as e:
+            self.service_failed(row, f"出口核验异常:{type(e).__name__}: {e}")
 
     def verify_egress(self, row):
         """
@@ -672,11 +681,15 @@ class ProbeRun:
                 self.browser = self.probes.browser_pool(max(1, args.workers))
                 stack.callback(self.browser.close)
             self._baseline = baseline_pool.submit(self.probes.baseline, args, self.mihomo_bin)
+            self.egress_pool = stack.enter_context(ThreadPoolExecutor(max_workers=max(1, args.alive_workers)))
             self.sched.open_producer(SERVICE, SPEED)
             self.sched.start()
             try:
                 dead = self.run_liveness(stack, pending) if pending else []
                 self.run_second_round(stack, dead)
+                # 核验会派生服务与测速任务：全部核验结束后才能关闭服务线生产者
+                for future in list(self.egress_futures):
+                    future.result()
             finally:
                 self.sched.close_producer(SERVICE)
             try:
