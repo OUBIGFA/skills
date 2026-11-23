@@ -484,38 +484,32 @@ def probe_google_youtube(proxy: Optional[Union[str, Dict[str, str]]] = None, tim
         return {"level": "BLOCKED", "score": 0, "google_sorry": True, "youtube_bot_wall": True}
 
 
+REDDIT_URL = "https://www.reddit.com/"
+
+
+def classify_reddit(status_code, text, location=""):
+    """首页 200 且无封禁提示为直通；403 或“blocked by network security”为机房硬拦截；跳转登录为软墙。"""
+    lower = (text or "").lower()
+    if status_code == 403 or "blocked by network security" in lower or "you've been blocked" in lower:
+        return {"level": "BLOCKED", "score": 0, "network_blocked": True, "login_wall": False}
+    if status_code in (301, 302, 307) and ("login" in location.lower() or "register" in location.lower()):
+        return {"level": "SOFT_WALL", "score": 6, "network_blocked": False, "login_wall": True}
+    if status_code == 200:
+        return {"level": "PASS", "score": 20, "network_blocked": False, "login_wall": False}
+    return {"level": "BLOCKED", "score": 0, "network_blocked": True, "login_wall": False, "reason": f"http_{status_code}"}
+
+
 def probe_reddit_fastly(proxy: Optional[Union[str, Dict[str, str]]] = None, timeout: float = 3.5) -> Dict[str, Any]:
     """
     探针 3: Reddit Fastly 探针 (严苛机房 ASN 与代理封禁盾)。
-    端点: GET https://www.reddit.com/r/all/top.json?limit=1
+    端点改为首页：旧端点 /r/all/top.json 现对所有匿名请求固定 403 (2026-11-23 本机直连实测)，
+    导致该探针恒为 0 分、WAF 最高 80 分，✨️ 永远无法授予。
     """
-    url = "https://www.reddit.com/r/all/top.json?limit=1"
     try:
-        resp = request_streaming("GET", url, proxy=proxy, timeout=timeout, mode="fetch")
+        resp = request_streaming("GET", REDDIT_URL, proxy=proxy, timeout=timeout, mode="navigate")
     except Exception as e:
         return {"level": "BLOCKED", "score": 0, "network_blocked": True, "login_wall": False, "reason": str(e)}
-
-    # 403 Blocked by network security (机房硬拦截)
-    if resp.status_code == 403 or "blocked by network security" in resp.text.lower():
-        return {"level": "BLOCKED", "score": 0, "network_blocked": True, "login_wall": False}
-
-    # 302 重定向登录墙
-    if resp.status_code in (301, 302):
-        loc = resp.headers.get("location", "").lower()
-        if "login" in loc or "register" in loc:
-            return {"level": "SOFT_WALL", "score": 6, "network_blocked": False, "login_wall": True}
-
-    if resp.status_code == 200:
-        # 验证返回是否为合法 JSON 且包含数据
-        try:
-            data = resp.json()
-            if isinstance(data, dict) and "data" in data:
-                return {"level": "PASS", "score": 20, "network_blocked": False, "login_wall": False}
-        except Exception:
-            pass
-        return {"level": "DEGRADED", "score": 12, "network_blocked": False, "login_wall": False}
-
-    return {"level": "BLOCKED", "score": 0, "network_blocked": True, "login_wall": False}
+    return classify_reddit(resp.status_code, resp.text, resp.headers.get("location", ""))
 
 
 def probe_tiktok_social(proxy: Optional[Union[str, Dict[str, str]]] = None, timeout: float = 3.5) -> Dict[str, Any]:

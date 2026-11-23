@@ -126,7 +126,7 @@
 - **异构五站探针矩阵与四级灰度赋分 (满分 100 分，每站 20 分)**：
   1. **OpenAI Sentinel (AI 算力盾)**：POST `https://chatgpt.com/backend-anon/sentinel/chat-requirements`（匿名会话，带随机 `oai-device-id`；读取上限 256 KB，响应约 90 KB），解析 `proofofwork.difficulty` 十六进制阈值（`>= 0x0ffff` 满血 20分，`0x00010 <= diff < 0x0ffff` 12分，`< 0x00010` 坐实降智惩罚 6分，拦截 0分）；
   2. **Google & YouTube (reCAPTCHA Enterprise)**：Google 搜索 429//sorry/ 拦截 + YouTube 登录/机器人墙（`Sign in to confirm you’re not a bot`）扫描；
-  3. **Reddit Fastly (严苛机房 ASN 盾)**：`/r/all/top.json` 数据直通 (20分) vs 403 `Blocked by network security` 硬拦截 (0分)；
+  3. **Reddit Fastly (严苛机房 ASN 盾)**：首页 `https://www.reddit.com/` 直通 (20分；旧 `/r/all/top.json` 对所有匿名请求固定 403，已弃用) vs 403 `Blocked by network security` 硬拦截 (0分)；
   4. **TikTok / X Social (商业社媒反爬)**：会话建立直通 (20分) vs 滑块验证码 `verify-bar` / `captcha` (6分)；
   5. **Cloudflare Strict & Trace (CF 官方挑战头与套壳核验)**：严格站无 `cf-mitigated` 挑战 (15分) + `1.1.1.1/cdn-cgi/trace`（失败时用 `www.cloudflare.com/cdn-cgi/trace`）原生出口 `warp=off`；两者都取不到时 WARP 状态记未知，判定层沿用原名标记 (5分)；检测到 `warp=on/plus` 扣 8 分并标记套壳。
 - **免盾综合得分 (WAF Shield Score) 与徽章授权**：

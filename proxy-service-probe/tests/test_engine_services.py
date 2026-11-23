@@ -416,5 +416,15 @@ class TestMediaAndSentinel(unittest.TestCase):
                          (True, 90, 4, "PASS", False))
 
 
+
+class TestRedditProbe(unittest.TestCase):
+    def test_classify_reddit(self):
+        from engine.services import classify_reddit
+        self.assertEqual(classify_reddit(200, "<html>reddit</html>")["level"], "PASS")
+        self.assertEqual(classify_reddit(403, "")["level"], "BLOCKED")
+        self.assertEqual(classify_reddit(200, "You've been blocked by network security.")["level"], "BLOCKED")
+        self.assertEqual(classify_reddit(302, "", "https://www.reddit.com/login/")["level"], "SOFT_WALL")
+
+
 if __name__ == "__main__":
     unittest.main()
