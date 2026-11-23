@@ -35,8 +35,8 @@ from .render import check_template
 from .report import (Checkpoint, default_checkpoint_path, print_focus_summary, print_summary_table,
                      summarize_focus_targets, write_report)
 from .scheduler import SERVICE, SPEED, Job, LineScheduler
-from .verdict import (Evidence, Options, apply_speed_badges, decide, is_front_capable, key_eligibility, key_score,
-                      residential_tier)
+from .verdict import (Evidence, Options, apply_speed_badges, decide, is_front_capable, is_key_protocol_allowed,
+                      key_eligibility, key_score, residential_tier)
 
 RECHECK_WORKERS = 8
 _IPLC_RE = re.compile(r"(?i)iplc|专线")
@@ -796,12 +796,15 @@ class ProbeRun:
             b = decide(ev, prior, self.opts)
             if self.args.speed_test:
                 eligible, reason = key_eligibility(ev, b, self.opts)
-                apply_speed_badges(b, eligible, bool(r.get("speed_qualified")))
+                apply_speed_badges(b, eligible, bool(r.get("speed_qualified")), is_key_protocol_allowed(r["proxy"]))
             else:
                 eligible, reason = key_eligibility(replace(ev, speed_qualified=True), b, self.opts)
+                # 未测速：Key/Fast/Go 只继承原名且仍受资格约束，直连中没有关键词的一律记 Mid
                 b.key = bool(prior and prior.key and eligible)
-                b.fast = bool(prior and prior.fast and not b.key)
-            r.update(badges=b, is_key=b.key, is_fast=b.fast, key_reason="ok" if b.key else reason,
+                b.fast = bool(prior and prior.fast and b.landing and not b.key)
+                b.go = bool(prior and prior.go and not b.landing and not b.key and not is_key_protocol_allowed(r["proxy"]))
+                b.mid = bool(not b.landing and not b.key and not b.go)
+            r.update(badges=b, is_key=b.key, is_fast=b.fast, is_go=b.go, is_mid=b.mid, key_reason="ok" if b.key else reason,
                      key_score=key_score(ev, self.opts) if eligible else 0.0,
                      ai_supported=b.ai, shield_passed=r.get("shield_passed"))
             r["proxy"].update(_is_key=b.key, _key_score=r["key_score"], _is_residential=b.residential)

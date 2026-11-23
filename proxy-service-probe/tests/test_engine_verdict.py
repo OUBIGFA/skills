@@ -181,6 +181,31 @@ class TestKey(unittest.TestCase):
         self.assertTrue(b2.fast and not b2.key)
         self.assertIn("Fast", format_name(b2))
 
+    def test_speed_tier_prefixes_are_exclusive_and_cover_every_direct_node(self):
+        o = Options()
+        http = ev(proxy={"name": "n", "type": "http", "server": "h", "port": 80})
+        cases = {
+            "Key": (ev(), True, True, True),                    # 直连达标合格
+            "Go": (http, False, True, False),                    # 直连达标但协议不能作前置
+            "Mid-slow": (ev(), True, False, True),               # 直连测速未达标
+            "Mid-warp": (ev(shield={**GOOD_SHIELD, "warp": True}), False, True, True),
+            "Mid-home": (ev(reputation={"status": "observed", "score": 90,
+                                        "residential_level": "Level 1: True Residential"}), False, True, True),
+            "Mid-http-slow": (http, False, False, False),        # 协议不合格且测速未达标：只能是 Mid
+            "Fast": (ev(path="front"), False, True, True),       # 落地达标
+        }
+        got = {}
+        for name, (e, eligible, qualified, proto_ok) in cases.items():
+            b = decide(e, None, o)
+            apply_speed_badges(b, eligible, qualified, proto_ok)
+            got[name] = [t for t in ("key", "fast", "go", "mid") if getattr(b, t)]
+        self.assertEqual(got, {"Key": ["key"], "Go": ["go"], "Mid-slow": ["mid"], "Mid-warp": ["mid"],
+                               "Mid-home": ["mid"], "Mid-http-slow": ["mid"], "Fast": ["fast"]})
+        b = decide(http, None, o)
+        apply_speed_badges(b, False, True, False)
+        b.slot = 3
+        self.assertEqual(format_name(b), "🇯🇵 ✨️♥️❇️Go日本_3")
+
     def test_front_capable(self):
         self.assertTrue(is_front_capable({"type": "trojan"}))
         self.assertFalse(is_front_capable({"type": "trojan", "dialer-proxy": "x"}))

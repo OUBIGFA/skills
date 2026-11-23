@@ -3,7 +3,7 @@
 规范命名：结构化徽章 (Badges) 与节点名之间的双向转换，以及编号分配与排序。
 
 命名结构 (references/naming-and-sorting.md):
-  [国旗] [✨️] [🏠 / ♥️] [❇️] [Key / Free / Fast] [国家][_城市]_[编号][_IPLC 或 _ISP][落地][流媒体][来源][污染标记]
+  [国旗] [✨️] [🏠 / ♥️] [❇️] [Key / Free / Fast / Go / Mid] [国家][_城市]_[编号][_IPLC 或 _ISP][落地][流媒体][来源][污染标记]
 
 设计取舍:
 - 徽章只由判定层 (engine.verdict) 决定；命名、渲染、合流、重排都从 Badges 读取，不再各自用正则推断。
@@ -22,7 +22,7 @@ WARP_TAG = "[⚡WARP]"
 
 _FLAG_RE = re.compile(r"^([\U0001F1E6-\U0001F1FF]{2}|\U0001F3F3\ufe0f?)\s*")
 # 前缀徽章允许任意顺序与缺失的变体选择符 (FE0F)，格式化时统一为规范顺序
-_PREFIX_RE = re.compile(r"^(?:\u2728\ufe0f?|\U0001F3E0|\u2665\ufe0f?|\u2747\ufe0f?|Key|Free|Fast)+")
+_PREFIX_RE = re.compile(r"^(?:\u2728\ufe0f?|\U0001F3E0|\u2665\ufe0f?|\u2747\ufe0f?|Key|Free|Fast|Go|Mid)+")
 _CITY_SLOT_RE = re.compile(r"^(?:_([^_\d\s\[]+))?_(\d+)(?!\d)")
 _SUFFIX_TOKEN_RE = re.compile(r"\[⚡WARP\]|_⚠️([A-Z]{2})|_([^_\[]+)")
 
@@ -38,6 +38,8 @@ class Badges:
     ai: bool = False
     key: bool = False
     fast: bool = False
+    go: bool = False
+    mid: bool = False
     iplc: bool = False
     isp: bool = False
     landing: bool = False
@@ -63,8 +65,15 @@ def normalize(b: Badges) -> Badges:
         b.high_quality = False
     if b.key and (b.residential or b.landing or b.warp):
         b.key = False
+    # 速度档前缀互斥：Key/Free > Fast (仅落地) > Go (直连达标但协议不能作前置) > Mid (其余直连)；落地没有 Go/Mid
+    if b.landing:
+        b.go = b.mid = False
     if b.key:
-        b.fast = False
+        b.fast = b.go = b.mid = False
+    elif b.fast:
+        b.go = b.mid = False
+    elif b.go:
+        b.mid = False
     if b.iplc:
         b.isp = False
     b.usai = bool(b.usai and b.ai and b.cc == "US")
@@ -80,6 +89,10 @@ def format_name(b: Badges) -> str:
         prefix += "Free" if (b.cc == "US" and b.usai) else "Key"
     elif b.fast:
         prefix += "Fast"
+    elif b.go:
+        prefix += "Go"
+    elif b.mid:
+        prefix += "Mid"
     city = f"_{b.city}" if b.city else ""
     line = "_IPLC" if b.iplc else "_ISP" if b.isp else ""
     lnd = "_USAI" if b.usai else "_GOAI" if b.goai else "_Lnd" if b.landing else ""
@@ -118,6 +131,8 @@ def parse_name(name: str) -> Optional[Badges]:
     b.ai = "\u2747" in prefix
     b.key = "Key" in prefix or ("Free" in prefix and cc == "US")
     b.fast = "Fast" in prefix
+    b.go = "Go" in prefix
+    b.mid = "Mid" in prefix
     for tm in _SUFFIX_TOKEN_RE.finditer(rest[len(cname) + sm.end():]):
         token = tm.group(0)
         if token == WARP_TAG:
@@ -179,7 +194,7 @@ def _resort_key(it: NamedItem):
     b = it.badges
     home_line = b.residential or b.isp
     head = (int(it.inconsistent), int(not b.sparkle), int(not b.residential), int(not b.ai), int(not b.key),
-            int(not b.fast), int(not (b.iplc or home_line)), int(not b.iplc))
+            int(not b.fast), int(not b.go), int(not b.mid), int(not (b.iplc or home_line)), int(not b.iplc))
     if home_line:
         # 家宽节点内部保持原顺序，不被测速、流媒体或信誉打乱
         return head + (it.orig_index, 0, 0, 0, 0, 0, 0, it.orig_index, "")

@@ -87,7 +87,7 @@ REPORT_KEYS = (
     "orig_name", "final_name", "cc", "google_region", "geo_decision", "egress", "egress_after", "exit_ip", "path",
     "is_landing", "front_node", "speed_front_node", "front_attempts", "liveness", "chain_liveness", "delay",
     "loss_rate", "alive", "service_done", "services_skipped", "speed_final", "ip_info_by_ip", "ip_reputation",
-    "is_key", "is_fast", "key_score", "speed_mbps", "speed_kbs", "speed_result", "key_reason", "service_seconds",
+    "is_key", "is_fast", "is_go", "is_mid", "key_score", "speed_mbps", "speed_kbs", "speed_result", "key_reason", "service_seconds",
     "ai_supported", "ai_details", "ai_observations", "ai_summary", "youtube_passed", "youtube_details",
     "shield_passed", "shield_details", "media_details", "media_observations", "ip_info", "direct_recheck",
 )
@@ -101,7 +101,7 @@ def report_row(r):
     row["is_front_fallback"] = r.get("is_front_fallback", False)
     row["speed_note"] = r.get("speed_note") or r.get("speed_skipped")
     row["badges"] = asdict(r["badges"]) if r.get("badges") is not None else None
-    for flag in ("alive", "service_done", "speed_final", "is_key", "is_fast"):
+    for flag in ("alive", "service_done", "speed_final", "is_key", "is_fast", "is_go", "is_mid"):
         row[flag] = bool(row[flag])
     return row
 
@@ -174,7 +174,7 @@ def print_summary_table(results, speed_tested=False):
         else:
             speed = f"{r.get('speed_kbs')} KB/s" if r.get("speed_kbs") else "-"
         role = ("Key跳板" if r.get("is_key") else "备用前置" if r.get("is_front_fallback") else
-                "Fast" if r.get("is_fast") else "落地" if r.get("is_landing") else "直连")
+                "Fast" if r.get("is_fast") else "Go" if r.get("is_go") else "Mid" if r.get("is_mid") else "落地" if r.get("is_landing") else "直连")
         print(f"{idx:<4} | {name:<32} | {r.get('exit_ip') or '未知':<15} | {delay:<6} | "
               f"{(f'{loss:.0f}%' if loss is not None else '-'):<5} | {str(rep.get('score', '-')):<5} | "
               f"{'✓' if badges and badges.ai else '✗':<4} | {'✓' if r.get('shield_passed') else '✗':<4} | "

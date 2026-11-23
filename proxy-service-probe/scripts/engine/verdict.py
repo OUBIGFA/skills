@@ -224,7 +224,16 @@ def key_score(ev: Evidence, opts: Options) -> float:
     return round(score, 1)
 
 
-def apply_speed_badges(badges: Badges, eligible: bool, speed_qualified: bool) -> None:
-    """测速达标且具备资格授 Key；达标但无资格授 Fast；就地修改。"""
+def apply_speed_badges(badges: Badges, eligible: bool, speed_qualified: bool, protocol_ok: bool = True) -> None:
+    """
+    速度档前缀 (四选一，就地修改)：
+    - Key：具备资格且测速达标；
+    - Fast：落地节点测速达标 (落地没有 Go/Mid)；
+    - Go：直连、测速达标，但协议不能作前置 (http/https/socks/socks5、无 TLS 且非 ws/grpc/http 的 vless)；
+    - Mid：其余直连节点 (测速未达标、家宽、WARP、复核不稳定、高丢包等)，保证每个直连节点都有关键词。
+    """
+    direct = not badges.landing
     badges.key = bool(eligible and speed_qualified)
-    badges.fast = bool(speed_qualified and not badges.key)
+    badges.fast = bool(not direct and speed_qualified and not badges.key)
+    badges.go = bool(direct and speed_qualified and not protocol_ok and not badges.key)
+    badges.mid = bool(direct and not badges.key and not badges.go)

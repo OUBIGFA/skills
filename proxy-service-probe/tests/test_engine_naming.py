@@ -55,6 +55,20 @@ class TestFormatParse(unittest.TestCase):
         self.assertFalse(normalize(Badges(cc="US", slot=1, ai=True, goai=True)).goai)
         self.assertTrue(parse_name("🇲🇽 ❇️墨西哥_1_GUI").goai)
 
+    def test_go_mid_round_trip_and_exclusive(self):
+        for name in ("🇯🇵 Go日本_1", "🇺🇸 ❇️Mid美国_2_USAI_NF", "🇭🇰 🏠Mid香港_3"):
+            self.assertEqual(format_name(parse_name(name)), name)
+        b = normalize(Badges(cc="JP", slot=1, key=True, go=True, mid=True, fast=True))
+        self.assertEqual(format_name(b), "🇯🇵 Key日本_1")
+        self.assertEqual(format_name(normalize(Badges(cc="JP", slot=1, go=True, mid=True))), "🇯🇵 Go日本_1")
+        self.assertEqual(format_name(normalize(Badges(cc="JP", slot=1, landing=True, go=True, mid=True))), "🇯🇵 日本_1_Lnd")
+
+    def test_resort_puts_go_before_mid_after_key_fast(self):
+        names = ["🇯🇵 Mid日本_1", "🇯🇵 Go日本_2", "🇯🇵 Fast日本_3_Lnd", "🇯🇵 Key日本_4"]
+        out = arrange([item(n, orig_index=i) for i, n in enumerate(names)], resort=True)
+        self.assertEqual([format_name(i.badges) for i in out],
+                         ["🇯🇵 Key日本_1", "🇯🇵 Go日本_2", "🇯🇵 Mid日本_3", "🇯🇵 Fast日本_4_Lnd"])
+
     def test_iplc_beats_isp(self):
         self.assertEqual(format_name(normalize(Badges(cc="TW", slot=3, iplc=True, isp=True))), "🇹🇼 台湾_3_IPLC")
 
