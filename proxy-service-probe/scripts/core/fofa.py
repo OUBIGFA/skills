@@ -23,15 +23,18 @@ import yaml
 
 try:
     from engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+    from core.local_proxy import resolve_local_proxy
     from core.parsers import load_proxies
     from core.sub_filter import check_subscription_non_long_term, filter_subscription_batch
 except ImportError:
     try:
         from ..engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+        from .local_proxy import resolve_local_proxy
         from .parsers import load_proxies
         from .sub_filter import check_subscription_non_long_term, filter_subscription_batch
     except ImportError:
         from scripts.engine.regions import FOCUS_REGIONS, classify_candidate_focus, summarize_candidate_focus
+        from scripts.core.local_proxy import resolve_local_proxy
         from scripts.core.parsers import load_proxies
         from scripts.core.sub_filter import check_subscription_non_long_term, filter_subscription_batch
 
@@ -243,8 +246,9 @@ def resolve_query(query_or_preset: Optional[str], default_query: Optional[str] =
 
 def _make_request(url: str, headers: Dict[str, str], cookies: Optional[Dict[str, str]] = None,
                   proxy_url: Optional[str] = None, timeout: int = 12) -> Optional[requests.Response]:
-    """发送 HTTP GET 请求，配置代理时优先走代理，遇到网络异常自动尝试直连。"""
-    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+    """发送 HTTP GET 请求，自动解析本机可用代理优先走代理，遇到网络异常自动尝试直连。"""
+    effective_proxy = resolve_local_proxy(proxy_url)
+    proxies = {"http": effective_proxy, "https": effective_proxy} if effective_proxy else None
     if proxies:
         try:
             r = requests.get(url, headers=headers, cookies=cookies, proxies=proxies, timeout=timeout, verify=False)
@@ -381,7 +385,8 @@ def get_fofa_web_private_key(proxy_url: Optional[str] = None, timeout: int = 8) 
 
     # 动态抓取与解密备选
     try:
-        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+        effective_proxy = resolve_local_proxy(proxy_url)
+        proxies = {"http": effective_proxy, "https": effective_proxy} if effective_proxy else None
         headers = {"User-Agent": DEFAULT_UA}
         r = requests.get("https://fofa.info/", headers=headers, proxies=proxies, timeout=timeout, verify=False)
         if r.status_code == 200:
@@ -839,7 +844,7 @@ def ensure_fofa_token(config: Dict[str, Any], auto_login: bool = True,
         return False, f"无法载入自动登录模块: {e}"
 
     cfg_path = config.get("_config_source") or get_default_config_path()
-    proxy = config.get("proxy")
+    proxy = resolve_local_proxy(config.get("proxy"))
 
     print("[FoFa Auth] 检测到当前 FoFa Web Token 已过期或未配置，正在尝试自动续期刷新...")
     login_kwargs: Dict[str, Any] = {

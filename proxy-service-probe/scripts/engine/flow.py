@@ -167,6 +167,10 @@ class ProbeRun:
         self.probes = probes or Probes()
         self.dims = test_dimensions(args)
         self.speed_opts = speed_mod.speed_options(args)
+        # 落地测速只判 Fast 与淘汰：单路上限可低于直连测速，以便经不同前置多路并行而总占用不变
+        self.landing_speed_opts = {**self.speed_opts,
+                                   "rate_limit_mbps": getattr(args, "landing_rate_limit_mbps", None) or args.rate_limit_mbps}
+        self.landing_speed_workers = 1
         self.speed_targets = [args.speed_target] if args.speed_target else speed_mod.DEFAULT_SUSTAINED_TARGETS
         self.opts = Options(key_max_loss_rate=args.key_max_loss_rate, min_stable_mbps=args.min_speed_mbps)
         self.t0 = time.monotonic()
@@ -345,10 +349,12 @@ class ProbeRun:
             return key, live, results
 
         state = {row["idx"]: {} for row in dead}
-        # 高并发误伤主要发生在 UDP 承载的协议上：UDP 节点低并发复测，TCP 节点沿用测活并发 (死节点只多花一次超时)
+        # 高并发误伤主要发生在 UDP 承载的协议上：UDP 节点低并发复测，TCP 与链式探测错峰限流
+        tcp_workers = max(4, max(1, self.args.alive_workers) // 2)
+        chain_workers = max(4, max(1, self.args.alive_workers) // 3)
         with ThreadPoolExecutor(max_workers=RECHECK_WORKERS) as udp_pool, \
-                ThreadPoolExecutor(max_workers=max(1, self.args.alive_workers)) as tcp_pool, \
-                ThreadPoolExecutor(max_workers=max(1, self.args.alive_workers)) as chain_pool:
+                ThreadPoolExecutor(max_workers=tcp_workers) as tcp_pool, \
+                ThreadPoolExecutor(max_workers=chain_workers) as chain_pool:
             futures = {(udp_pool if live_mod.uses_udp_transport(row["proxy"]) else tcp_pool).submit(
                 self.gate_then_sample, self.url(row), live_mod.RECHECK_TIMEOUT): (row, "direct") for row in dead}
             if self.chain_enabled:
@@ -489,7 +495,9 @@ class ProbeRun:
                          f"AI: {ai.get('score', '-')} | YT: {'✓' if row.get('youtube_passed') else '✗'} | "
                          f"盾: {'✓' if row.get('shield_passed') else '✗'} | {row['service_seconds']}s")
             self.finished(row)
-        return Job(run, self.resources(row, front_idx), tag=row["path"], name=self.label(row))
+        # 直连节点优先：落地测速要按直连节点的完整服务证据 (属地/家宽/WARP) 选前置
+        return Job(run, self.resources(row, front_idx), tag=row["path"], name=self.label(row),
+                   priority=1 if row["path"] == "direct" else 0)
 
     def run_services(self, row, proxy_url):
         """单节点完整服务检测：浏览器 (YouTube + 免盾复核) 与 属地→AI/流媒体/WAF 两路并行。"""
@@ -541,7 +549,8 @@ class ProbeRun:
                 row["speed_skipped"] = "服务检测已判淘汰"
                 self.finished(row)
                 return
-            measured, deferred = speed_mod.measure_with_retry(self.url(row, front_idx), self.speed_opts,
+            options = self.speed_opts if front_idx is None else self.landing_speed_opts
+            measured, deferred = speed_mod.measure_with_retry(self.url(row, front_idx), options,
                                                               self.speed_targets, assess=self.assess,
                                                               measure=self.probes.measure)
             if quiet:
@@ -598,12 +607,24 @@ class ProbeRun:
         ranked.sort(key=lambda item: -item[0])
         return [r for _, r in ranked]
 
+    def open_landing_parallelism(self):
+        """
+        直连测速全部结束后按实测链路容量放开测速线并发：容量 × 0.8 能容纳几路落地满速测速就并行几路
+        (不超过 --landing-concurrency)；流量统计缺失时容量未知，保持串行。
+        """
+        args = self.args
+        capacity = self.monitor.capacity_mbps() if self.monitor.available else None
+        lanes = speed_mod.landing_parallelism(capacity, self.landing_speed_opts["rate_limit_mbps"],
+                                              getattr(args, "landing_concurrency", None) or 1)
+        self.landing_speed_workers = max(args.speed_concurrency, lanes)
+        self.sched.set_speed_limit(self.landing_speed_workers)
+        return capacity
+
     def schedule_landing_speed(self, stack):
         """直连测速 (含空闲重测) 结束后，经测速达标的前置为落地节点测速；每个落地最多备 3 个不同服务器前置。"""
         landing = [r for r in self.rows if r.get("alive") and r.get("path") == "front" and not r.get("speed_final")]
         if not landing:
             return
-        self.sched.wait_until(lambda s: s.pending(SPEED, lambda job: job.tag == "direct") == 0)
         candidates = [r for r in self.rows if r.get("path") == "direct" and r.get("speed_final")
                       and not r.get("service_drop") and not r.get("speed_drop")]
         ranked, kinds = [], {}
@@ -619,12 +640,30 @@ class ProbeRun:
                 self.log(f"[测速-] {self.label(row)}: {row['speed_skipped']}")
                 self.finished(row)
             return
-        plans = {row["idx"]: live_mod.pick_chain_fronts(ranked, row["proxy"]) for row in landing}
+        capacity = self.open_landing_parallelism()
+        floor = self.landing_speed_opts["rate_limit_mbps"]
+        # 仍有落地服务检测经其转发的前置不参与轮换：测速会占住该前置，让这些服务任务排队，服务线反成瓶颈
+        service_fronts = {r.get("front_idx") for r in landing if not r.get("service_done")}
+
+        def fast_front(needs_udp):
+            # 自身测速不低于落地单路上限的前置才参与轮换，前置不成为落地测速的瓶颈
+            return lambda f: (((f.get("speed_result") or {}).get("stable_mbps") or 0.0) >= floor
+                              and f["idx"] not in service_fronts and (not needs_udp or bool(f["proxy"].get("udp"))))
+
+        plans = {}
+        for turn, row in enumerate(landing):
+            plan = live_mod.pick_chain_fronts(ranked, row["proxy"])
+            if self.landing_speed_workers > 1:
+                plan = live_mod.rotate_first_front(plan, turn, fast_front(live_mod.uses_udp_transport(row["proxy"])))
+            plans[row["idx"]] = plan
         failed = self.start_chains(stack, [(row, f) for row in landing for f in plans[row["idx"]]])
         used = {f["idx"] for plan in plans.values() for f in plan}
         self.landing_speed_fronts = [{"idx": f["idx"], "name": f["proxy"].get("name"), "kind": kinds[f["idx"]]}
                                      for f in ranked if f["idx"] in used]
-        self.log(f"落地节点测速: {len(landing)} 个，前置: " + "、".join(f"[{f['kind']}] {f['name']}" for f in self.landing_speed_fronts))
+        lanes = (f"，{self.landing_speed_workers} 路并行 (每路上限 {floor:.0f}Mbps，实测链路容量 {capacity:.0f}Mbps)"
+                 if self.landing_speed_workers > 1 else "，串行" + ("" if capacity else " (链路容量未知)"))
+        self.log(f"落地节点测速: {len(landing)} 个{lanes}，前置: "
+                 + "、".join(f"[{f['kind']}] {f['name']}" for f in self.landing_speed_fronts))
         for row in landing:
             queue = [f["idx"] for f in plans[row["idx"]] if (row["idx"], f["idx"]) in self.chain_ports]
             if not queue:
@@ -687,7 +726,8 @@ class ProbeRun:
         args = self.args
         pending = self.restore()
         speed_workers = args.speed_concurrency if args.speed_test else 0
-        self.sched = LineScheduler(max(1, args.workers), speed_workers,
+        max_speed_workers = max(speed_workers, getattr(args, "landing_concurrency", None) or 1) if args.speed_test else 0
+        self.sched = LineScheduler(max(1, args.workers), speed_workers, max_speed_workers=max_speed_workers,
                                    on_error=lambda line, job: self.log(f"[任务异常] {job.name} ({line}): {job.error}"))
         with ExitStack() as stack, ThreadPoolExecutor(max_workers=1) as baseline_pool:
             stack.callback(self.monitor.stop)
@@ -695,7 +735,8 @@ class ProbeRun:
                 self.browser = self.probes.browser_pool(max(1, args.workers))
                 stack.callback(self.browser.close)
             self._baseline = baseline_pool.submit(self.probes.baseline, args, self.mihomo_bin)
-            self.egress_pool = stack.enter_context(ThreadPoolExecutor(max_workers=max(1, args.alive_workers)))
+            egress_workers = max(4, min(16, max(1, args.alive_workers) // 2))
+            self.egress_pool = stack.enter_context(ThreadPoolExecutor(max_workers=egress_workers))
             self.sched.open_producer(SERVICE, SPEED)
             self.sched.start()
             try:
@@ -711,11 +752,19 @@ class ProbeRun:
                 self.sched.close_producer(SERVICE)
             try:
                 if args.speed_test:
+                    self.sched.wait_until(lambda s: s.pending(SPEED, lambda job: job.tag == "direct") == 0)
+                    self.mark("direct_speed_done")
+                    # 前置资格与排名依赖直连节点的服务结论，未完成时会把未确认的家宽/WARP 误当前置
+                    self.sched.wait_until(lambda s: s.pending(SERVICE, lambda job: job.tag == "direct") == 0)
+                    self.mark("direct_service_done")
                     self.schedule_landing_speed(stack)
             finally:
                 self.sched.close_producer(SPEED)
             self.sched.join()
             self.mark("lines_done")
+            service_end = self.sched.service_ended_at()
+            if service_end is not None:
+                self.timeline["service_line_done"] = round(service_end - self.t0, 1)
             if args.speed_test:
                 self.confirm_key_candidates()
             self.runner_ips()
@@ -879,6 +928,7 @@ def run_probe(args, profile_name, profile, kernel, proxies, export, mihomo_bin=N
     """
     start_time = started or time.time()
     resources.lower_priority()  # 子进程 mihomo / Chromium 继承低优先级，前台程序优先获得 CPU
+    resources.apply_cpu_limit(getattr(args, "resource_share", resources.MAX_RESOURCE_SHARE))
     run = ProbeRun(args, profile_name, kernel, proxies, mihomo_bin, probes)
     dims = run.dims
     print(f"[2/4] 测试维度与流程 ({kernel.label} 内核):")
@@ -888,7 +938,8 @@ def run_probe(args, profile_name, profile, kernel, proxies, export, mihomo_bin=N
     if args.speed_test:
         print(f"      【测速模式】完整下载测速 [Profile: {profile_name} | {profile['vantage']}]: 稳态≥{args.min_speed_mbps}Mbps "
               f"且最低≥{args.min_floor_mbps}Mbps 达标，稳态<{args.drop_below_mbps}Mbps 淘汰；上限 {args.rate_limit_mbps}Mbps、"
-              f"并发 {args.speed_concurrency}")
+              f"直连并发 {args.speed_concurrency}；落地每路上限 {run.landing_speed_opts['rate_limit_mbps']}Mbps、"
+              f"按实测带宽最多 {getattr(args, 'landing_concurrency', None) or 1} 路")
     else:
         print("      【测速模式】未激活 (默认非主动: 执行 3秒/<16KB 防断流轻量快检)")
     print("[3/4] 测活、服务检测与测速 (跑机基线出口在后台同时探测)...")

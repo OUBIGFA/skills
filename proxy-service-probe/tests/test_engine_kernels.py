@@ -68,6 +68,15 @@ class TestSafetyAndIsolation(unittest.TestCase):
         self.assertNotIn("interface-name", lcfg["proxies"][0])
         self.assertNotIn("routing-mark", lcfg["proxies"][0])
 
+    def test_kernel_env_caps_gomaxprocs_without_raising_user_limit(self):
+        with patch.object(kernels.resources, "kernel_gomaxprocs", return_value=3):
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(kernels._kernel_env()["GOMAXPROCS"], "3")
+            with patch.dict(os.environ, {"GOMAXPROCS": "16"}, clear=True):
+                self.assertEqual(kernels._kernel_env()["GOMAXPROCS"], "3")
+            with patch.dict(os.environ, {"GOMAXPROCS": "2"}, clear=True):
+                self.assertEqual(kernels._kernel_env()["GOMAXPROCS"], "2")
+
 
 TROJAN = {"type": "trojan", "tag": "jp", "server": "jp.example.com", "server_port": 443, "password": "x",
           "tls": {"enabled": True, "server_name": "jp.example.com"}, "detour": "stale-group"}

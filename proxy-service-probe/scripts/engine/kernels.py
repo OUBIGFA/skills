@@ -23,6 +23,8 @@ from copy import deepcopy
 
 import yaml
 
+from . import resources
+
 # 常见代理客户端默认端口黑名单 (杜绝与本地正在运行的 Karing, Sing-box, Clash/Mihomo, Xray 产生端口冲突)
 BLACKLIST_PORTS = frozenset({
     53, 1053, 2080, 2081, 3067, 5353, 7890, 7891, 7892, 7893, 7894, 7895, 9090, 10808, 10809, 24999
@@ -456,6 +458,19 @@ def _log_tail(path, limit=300):
     return (errors or lines)[-1][-limit:] if (errors or lines) else ""
 
 
+def _kernel_env():
+    """限制内核子进程 (Go 运行时) 的并发 OS 线程数，避免多分片把全机逻辑核心打满。"""
+    env = os.environ.copy()
+    cap = resources.kernel_gomaxprocs()
+    try:
+        existing = int(env.get("GOMAXPROCS", ""))
+    except (TypeError, ValueError):
+        existing = 0
+    if not (1 <= existing <= cap):
+        env["GOMAXPROCS"] = str(cap)
+    return env
+
+
 @contextmanager
 def kernel_process(label, command, config_name, config_text, ports, controller=None, monitor=None):
     """
@@ -472,7 +487,8 @@ def kernel_process(label, command, config_name, config_text, ports, controller=N
     proc = None
     log_file = open(log_path, "wb")
     try:
-        proc = subprocess.Popen(command(tmp_dir, cfg_path), stdout=log_file, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(command(tmp_dir, cfg_path), stdout=log_file, stderr=subprocess.STDOUT,
+                                env=_kernel_env())
         for p in list(ports) + ([controller[0]] if controller else []):
             if not wait_port_open(p, timeout=12.0, proc=proc):
                 detail = _log_tail(log_path)

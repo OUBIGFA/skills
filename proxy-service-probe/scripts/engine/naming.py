@@ -47,6 +47,7 @@ class Badges:
     goai: bool = False
     nf: bool = False
     dp: bool = False
+    yt: bool = False
     chromego: bool = False
     warp: bool = False
     poison: Optional[str] = None  # 送中/受限地区污染的国家码，如 "CN"
@@ -57,7 +58,7 @@ def normalize(b: Badges) -> Badges:
     b = replace(b)
     if b.poison:
         # 送中/受限地区污染：服务能力与纯净度徽章全部不可信
-        b.ai = b.sparkle = b.usai = b.goai = b.high_quality = b.residential = b.isp = False
+        b.ai = b.sparkle = b.usai = b.goai = b.high_quality = b.residential = b.isp = b.yt = False
     if b.warp:
         # WARP 套壳：出口不是节点自身网络，剥纯净度相关徽章，AI 解锁仍真实可用故保留
         b.sparkle = b.high_quality = b.residential = b.isp = False
@@ -76,6 +77,8 @@ def normalize(b: Badges) -> Badges:
         b.mid = False
     if b.iplc:
         b.isp = False
+    if b.sparkle:
+        b.yt = False
     b.usai = bool(b.usai and b.ai and b.cc == "US")
     b.goai = bool(b.goai and b.ai and b.cc != "US")
     return b
@@ -96,7 +99,7 @@ def format_name(b: Badges) -> str:
     city = f"_{b.city}" if b.city else ""
     line = "_IPLC" if b.iplc else "_ISP" if b.isp else ""
     lnd = "_USAI" if b.usai else "_GOAI" if b.goai else "_Lnd" if b.landing else ""
-    media = ("_NF" if b.nf else "") + ("_D+" if b.dp else "")
+    media = ("_NF" if b.nf else "") + ("_D+" if b.dp else "") + ("_YT" if b.yt else "")
     source = "_ChromeGo" if b.chromego else ""
     poison = f"_⚠️{b.poison}" if b.poison else ""
     warp = WARP_TAG if b.warp else ""
@@ -155,6 +158,8 @@ def parse_name(name: str) -> Optional[Badges]:
                 b.nf = True
             elif word == "D+":
                 b.dp = True
+            elif word == "YT":
+                b.yt = True
             elif word == "ChromeGo":
                 b.chromego = True
     return b

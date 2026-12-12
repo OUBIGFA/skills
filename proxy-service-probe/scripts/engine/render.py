@@ -29,8 +29,15 @@ STREAMING_RULES = [
     "DOMAIN-SUFFIX,disney-plus.net,🎬 国际流媒体", "DOMAIN-SUFFIX,spotify.com,🎬 国际流媒体",
     "DOMAIN-SUFFIX,scdn.co,🎬 国际流媒体",
     "RULE-SET,Netflix,🎬 国际流媒体", "RULE-SET,DisneyPlus,🎬 国际流媒体", "RULE-SET,Spotify,🎬 国际流媒体",
-    "RULE-SET,Amazon,🎬 国际流媒体", "RULE-SET,Hulu,🎬 国际流媒体", "RULE-SET,HBO,🎬 国际流媒体",
+    "RULE-SET,PrimeVideo,🎬 国际流媒体", "RULE-SET,HBO,🎬 国际流媒体",
 ]
+
+# sing-box 远端规则集: 与母版 .mrs 同源同名的 .srs (MetaCubeX @meta → @sing)；GEOSITE/GEOIP 规则按名称取同源文件
+SINGBOX_GEO_CDN = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo"
+SINGBOX_URL_REWRITES = (
+    ("/MetaCubeX/meta-rules-dat@meta/geo/", "/MetaCubeX/meta-rules-dat@sing/geo/"),
+    ("/217heidai/adblockfilters@dist/adblockmihomo.mrs", "/217heidai/adblockfilters@dist/adblocksingbox.srs"),
+)
 
 
 GENERATED_SECTIONS = ("proxies", "proxy-groups")
@@ -38,6 +45,10 @@ GENERATED_SECTIONS = ("proxies", "proxy-groups")
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 BUNDLED_TEMPLATE = os.path.join(SKILL_ROOT, "templates", "template.yaml")
 BUILTIN_POLICIES = frozenset({"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"})
+
+SPARKLE_FILTER_RE = re.compile(r"^(?=.*✨\uFE0F?).*$")
+USAI_FILTER_RE = re.compile(r"^(?=.*❇\uFE0F?)(?=.*✨\uFE0F?)(?=.*🇺🇸).*$")
+LANDING_GROUP_FILTER_RE = re.compile(r"^(?!.*([kK][eE][yY]|[fF][rR][eE][eE]|[gG][oO](?![aA][iI])|[mM][iI][dD])).*$")
 
 
 class _NoAliasDumper(yaml.SafeDumper):
@@ -122,14 +133,35 @@ def template_problems(template, group_names, proxy_names=()):
     return problems
 
 
+def is_dynamic_proxy_groups(groups):
+    """母版 proxy-groups 是否采用 Mihomo 原生动态筛选 (include-all-proxies / include-all)。"""
+    return isinstance(groups, list) and bool(groups) and any(
+        isinstance(g, dict) and (g.get("include-all-proxies") or g.get("include-all"))
+        for g in groups
+    )
+
+
 def check_template(template_path=None):
     """测试开始前校验母版，问题一次性报出，避免跑完整轮测试才在导出时失败。返回实际使用的母版路径。"""
     path, _, template = read_template_text(template_path)
-    # 用带 ✨️ 的示例节点把按需生成的「✨️ 综合全通」组也算进可用策略组
-    groups = [g["name"] for g in build_proxy_groups([{"name": "🇯🇵 ✨️日本_1", "type": "direct"}])]
-    problems = template_problems(template, groups)
+    tpl_groups = template.get("proxy-groups")
+    if is_dynamic_proxy_groups(tpl_groups):
+        groups = [g["name"] for g in tpl_groups if isinstance(g, dict) and g.get("name")]
+        problems = []
+        valid_group_refs = BUILTIN_POLICIES | set(groups)
+        for g in tpl_groups:
+            if not isinstance(g, dict) or not g.get("name"):
+                continue
+            for ref in g.get("proxies") or []:
+                if ref not in valid_group_refs:
+                    problems.append(f"proxy-groups「{g['name']}」引用不存在的策略组: {ref}")
+        problems.extend(template_problems(template, groups))
+    else:
+        # 用带 ✨️ 的示例节点把按需生成的「✨️ 综合全通」组也算进可用策略组
+        groups = [g["name"] for g in build_proxy_groups([{"name": "🇯🇵 ✨️日本_1", "type": "direct"}])]
+        problems = template_problems(template, groups)
     if problems:
-        raise ValueError(f"母版校验未通过 ({path})，proxy-groups 由脚本生成，可用策略组: {'、'.join(groups)}\n  - "
+        raise ValueError(f"母版校验未通过 ({path})，可用策略组: {'、'.join(groups)}\n  - "
                          + "\n  - ".join(problems))
     return path
 
@@ -238,29 +270,94 @@ def resort_proxies(proxies):
     return [it.payload for it in order(items, resort=True)]
 
 
-def build_proxy_groups(proxies, front_fallback=None):
-    """
-    根据节点的能力和属性构造标准策略组结构 (严格同步 freenode 分组规则)。
-    1. 🛡️ Front前置：仅允许 Key 优质前置节点进组，严禁落地节点充当前置跳板！默认选项为 DIRECT (默认不使用链式代理)。
-       无 Key 时优先使用 front_fallback (测速达到备用档、实际用于验证落地节点的前置)，再退守可用直连节点。
-    2. ⚡ Fast自动选择：仅在 Key 优质前置跳板节点中执行 url-test 延迟选优。
-    3. 落地节点：所有落地节点默认绑定 dialer-proxy: 🛡️ Front前置。
-    """
-    views = [(p, node_view(p)) for p in proxies]
+def _apply_dialer_proxy(views, front_group_name="🛡️ Front前置"):
+    """为落地节点绑定 dialer-proxy 指向前置策略组，直连节点移除该字段。"""
+    for p, v in views:
+        if v.landing:
+            p["dialer-proxy"] = front_group_name
+        else:
+            p.pop("dialer-proxy", None)
+
+
+def _front_pool_components(views, front_fallback=None):
+    """计算前置跳板池与落地节点状态，供静态展开和无 Key 备用前置回落共用。"""
     named = [(p, v) for p, v in views if v.name]
-    all_names = [v.name for _, v in named]
-    # 落地节点组：链式落地 + 全部家宽 (🏠 / _ISP)
-    landing = [v.name for _, v in named if v.landing or v.badges.residential or v.badges.isp]
     directs = [v.name for _, v in named if not v.landing]
     keys = [v.name for _, v in sorted((x for x in named if x[1].key), key=lambda x: -x[1].key_score)]
-    sparkle = [v.name for _, v in named if v.badges.sparkle]
+    fallback = [name for name in (front_fallback or []) if name in directs]
+    capable_directs = [
+        v.name for p, v in named
+        if not v.landing and is_front_capable(p, residential=v.badges.residential, warp=v.badges.warp)
+    ]
+    has_landing = any(v.landing for _, v in named)
+    front_members = keys or fallback or capable_directs or directs
+    return named, directs, keys, fallback, capable_directs, has_landing, front_members
+
+
+def resolve_proxy_groups(template_groups, proxies, front_fallback=None):
+    """
+    计算最终 proxy-groups 并为落地节点注入 dialer-proxy:
+    - 若母版采用 Mihomo 动态筛选 (include-all-proxies / include-all)：
+      当存在 Key/Free 前置节点，或无需前置回落时，直接保留母版动态策略组；
+      当无 Key/Free 节点但存在 front_fallback 或落地节点时，仅将 🛡️ Front前置 与 ⚡ Fast自动选择 实体化为备用前置池，其余组保持动态筛选。
+    - 否则走静态展开 build_proxy_groups。
+    """
+    if not is_dynamic_proxy_groups(template_groups):
+        return build_proxy_groups(proxies, front_fallback=front_fallback)
+
+    views = [(p, node_view(p)) for p in proxies]
+    _apply_dialer_proxy(views)
+    _, _, keys, fallback, _, has_landing, front_members = _front_pool_components(views, front_fallback=front_fallback)
+    groups = deepcopy(template_groups)
+    if keys or (not fallback and not has_landing):
+        return groups
+
+    front_group_name = "🛡️ Front前置"
+    fast_group_name = "⚡ Fast自动选择"
+    dynamic_keys = ("include-all-proxies", "include-all", "filter", "exclude-filter", "exclude-type")
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        name = g.get("name")
+        if name == front_group_name:
+            for dk in dynamic_keys:
+                g.pop(dk, None)
+            g["proxies"] = [fast_group_name, "DIRECT", *front_members]
+        elif name == fast_group_name:
+            for dk in dynamic_keys:
+                g.pop(dk, None)
+            g["proxies"] = list(front_members) if front_members else ["DIRECT"]
+    return groups
+
+
+def build_proxy_groups(proxies, front_fallback=None):
+    """
+    根据节点的能力和属性构造标准策略组结构 (用于 sing-box JSON 与传统静态母版)。
+    1. 🛡️ Front前置：仅允许 Key/Free 优质前置节点进组，严禁落地节点充当前置跳板！默认首选 ⚡ Fast自动选择，其次 DIRECT。
+       无 Key 时优先使用 front_fallback (测速达到备用档、实际用于验证落地节点的前置)，再退守可用直连节点。
+    2. ⚡ Fast自动选择：仅在 Key/Free 优质前置跳板节点中执行 url-test 延迟选优。
+    3. ✨️ 综合全通：仅包含匹配 ✨️ 的节点。
+    4. ✅ 解锁 USAI：仅包含同时匹配 ❇️ + ✨️ + 🇺🇸 的节点。
+    5. 🔒️ 落地节点：不包含 Key / Free / Go(非GOAI) / Mid 的节点。
+    6. 落地节点：所有需前置的落地节点默认绑定 dialer-proxy: 🛡️ Front前置。
+    """
+    views = [(p, node_view(p)) for p in proxies]
+    front_group_name = "🛡️ Front前置"
+    fast_group_name = "⚡ Fast自动选择"
+    _apply_dialer_proxy(views, front_group_name=front_group_name)
+    named, _, _, _, _, _, front_members = _front_pool_components(views, front_fallback=front_fallback)
+
+    all_names = [v.name for _, v in named]
+    landing = [v.name for _, v in named if LANDING_GROUP_FILTER_RE.match(v.name)]
+    sparkle = [v.name for _, v in named if SPARKLE_FILTER_RE.match(v.name)]
     ai = [v.name for _, v in named if v.badges.ai]
-    usai = [v.name for _, v in named if v.badges.usai]
-    us = [v.name for _, v in named if v.badges.cc == "US"]
+    usai = [v.name for _, v in named if USAI_FILTER_RE.match(v.name)]
     nf = [v.name for _, v in named if v.badges.nf]
     dp = [v.name for _, v in named if v.badges.dp]
+    streaming_nodes = [v.name for _, v in named if v.badges.nf or v.badges.dp]
 
-    def make_url_test(name, members, fallback, url="https://cp.cloudflare.com/generate_204", interval=45, tolerance=50, hidden=True):
+    def make_url_test(name, members, fallback, url="https://cp.cloudflare.com/generate_204",
+                      interval=300, tolerance=50, hidden=True, lazy=True):
         return {
             "name": name,
             "type": "url-test",
@@ -268,68 +365,68 @@ def build_proxy_groups(proxies, front_fallback=None):
             "url": url,
             "interval": interval,
             "tolerance": tolerance,
-            "lazy": False,
+            "lazy": lazy,
             "proxies": members if members else fallback
         }
 
-    front_group_name = "🛡️ Front前置"
-    fast_group_name = "⚡ Fast自动选择"
-
-    # 为落地节点绑定 dialer-proxy 指向前置策略组
-    for p, v in views:
-        if v.landing:
-            p["dialer-proxy"] = front_group_name
-        else:
-            p.pop("dialer-proxy", None)
-    capable_directs = [v.name for p, v in named
-                       if not v.landing and is_front_capable(p, residential=v.badges.residential, warp=v.badges.warp)]
-
-    # 构造前置跳板池选项: 优先 Key 节点池；无 Key 时用备用前置 (排除落地)，再退守可用前置能力的直连节点
-    fallback = [name for name in (front_fallback or []) if name in directs]
-    front_members = keys or fallback or capable_directs or directs
-    front_proxies = ["DIRECT", fast_group_name]
+    # 构造前置跳板池选项: 首选 ⚡ Fast自动选择，其次 DIRECT，后附可用前置节点
+    front_proxies = [fast_group_name, "DIRECT"]
     if front_members:
         front_proxies.extend(front_members)
 
+    # 🟢 最优节点故障转移顺序: 解锁 USAI > 综合全通 > 解锁 AI > 自动选择
+    best_proxies = ["✅ 解锁 USAI"]
+    if sparkle:
+        best_proxies.append("✨️ 综合全通")
+    best_proxies.extend(["✅ 解锁 AI", "🚀 自动选择"])
+
     # 核心入口与分流总开关代理列表
-    node_select_proxies = []
+    node_select_proxies = ["🟢 最优节点"]
     if sparkle:
         node_select_proxies.append("✨️ 综合全通")
-    node_select_proxies.extend(["🚀 自动选择", "🔄 手动切换", "🔀 AI 服务", "🇺🇸 Google", "🎬 国际流媒体", "🔒️ 落地节点", "DIRECT"])
+    node_select_proxies.extend(["🚀 自动选择", "🔄 手动切换", "🔀 AI 服务", "✅ 解锁 USAI", "🎬 国际流媒体", "🔒️ 落地节点", "DIRECT"])
 
     # AI 策略组代理列表
-    ai_service_proxies = []
+    ai_service_proxies = ["🟢 最优节点"]
     if sparkle:
         ai_service_proxies.append("✨️ 综合全通")
-    ai_service_proxies.extend(["🇺🇸 Google", "✅ 解锁USAI", "✅ 解锁 AI", "🔄 手动切换"])
+    ai_service_proxies.extend(["✅ 解锁 USAI", "✅ 解锁 AI", "🔄 手动切换"])
 
     groups = [
-        # --- 前置跳板管理组 (仅包含 Key 前置与直连，落地节点绝不可作为前置跳板) ---
-        {"name": front_group_name, "type": "select", "proxies": front_proxies},
-        make_url_test(fast_group_name, front_members, ["DIRECT"]),
-
         # --- 核心入口与分流总开关 ---
         {"name": "🌏️ 节点选择", "type": "select", "proxies": node_select_proxies},
-        make_url_test("🚀 自动选择", all_names, ["DIRECT"], hidden=False, tolerance=20),
+        {
+            "name": "🟢 最优节点",
+            "type": "fallback",
+            "hidden": True,
+            "url": "https://www.google.com/generate_204",
+            "interval": 180,
+            "lazy": False,
+            "proxies": best_proxies,
+        },
+        make_url_test("🚀 自动选择", all_names, ["DIRECT"], hidden=False, interval=300, tolerance=50, lazy=True),
         {"name": "🔄 手动切换", "type": "select", "proxies": all_names if all_names else ["DIRECT"]},
     ]
 
     # ✨️ 综合全通标杆策略组 (AI + YouTube + 4站免盾全部通过)
     if sparkle:
-        groups.append(make_url_test("✨️ 综合全通", sparkle, ["🚀 自动选择"], url="https://www.google.com/generate_204", interval=60, tolerance=0, hidden=False))
+        groups.append(make_url_test("✨️ 综合全通", sparkle, ["🚀 自动选择"],
+                                    url="https://www.google.com/generate_204", interval=180, tolerance=50, hidden=False, lazy=False))
 
     groups.extend([
-        # --- AI 与 Google 专属策略组 ---
+        # --- AI 与 Google 生态专属策略组 ---
         {"name": "🔀 AI 服务", "type": "select", "proxies": ai_service_proxies},
-        {"name": "🇺🇸 Google", "type": "select", "proxies": ["✅ 解锁USAI", "✅ 解锁 AI", "🇺🇸 美国节点", "🚀 自动选择", "🔄 手动切换"]},
-        make_url_test("✅ 解锁 AI", ai, ["🚀 自动选择"], url="https://www.google.com/generate_204", interval=60, tolerance=0),
-        make_url_test("✅ 解锁USAI", usai, ["🚀 自动选择"], url="https://www.google.com/generate_204", interval=60, tolerance=0),
-        {"name": "🇺🇸 美国节点", "type": "select", "hidden": True, "proxies": us if us else ["🚀 自动选择"]},
+        make_url_test("✅ 解锁 AI", ai, ["🚀 自动选择"], url="https://www.google.com/generate_204", interval=300, tolerance=50, lazy=True),
+        make_url_test("✅ 解锁 USAI", usai, ["🚀 自动选择"], url="https://www.google.com/generate_204", interval=180, tolerance=50, hidden=False, lazy=False),
 
         # --- 国际流媒体专属策略组 ---
-        {"name": "🎬 国际流媒体", "type": "select", "proxies": ["🎥 奈飞解锁", "✨ 解锁Disney+", "🔄 手动切换", "DIRECT"]},
-        make_url_test("🎥 奈飞解锁", nf, ["🔄 手动切换", "DIRECT"], url="https://www.netflix.com/title/81280792", interval=300, tolerance=100),
-        make_url_test("✨ 解锁Disney+", dp, ["🔄 手动切换", "DIRECT"], url="https://www.disneyplus.com", interval=300, tolerance=100),
+        {"name": "🎬 国际流媒体", "type": "select", "proxies": ["🟢 最优节点", "🎥 奈飞解锁", "✨ 解锁Disney+", "🔄 手动切换", "DIRECT", *streaming_nodes]},
+        make_url_test("🎥 奈飞解锁", nf, ["🔄 手动切换", "DIRECT"], url="https://www.netflix.com/title/81280792", interval=300, tolerance=100, lazy=True),
+        make_url_test("✨ 解锁Disney+", dp, ["🔄 手动切换", "DIRECT"], url="https://www.disneyplus.com", interval=300, tolerance=100, lazy=True),
+
+        # --- 前置跳板管理组 (仅包含 Key 前置与直连，落地节点绝不可作为前置跳板) ---
+        {"name": front_group_name, "type": "select", "proxies": front_proxies},
+        make_url_test(fast_group_name, front_members, ["DIRECT"], interval=180, tolerance=50, lazy=False),
 
         # --- 落地节点专属组 ---
         {"name": "🔒️ 落地节点", "type": "select", "proxies": landing if landing else ["DIRECT"]},
@@ -355,7 +452,7 @@ def convert_clash_groups_to_singbox(groups):
         if not sb_proxies:
             sb_proxies = ["direct"]
 
-        if g_type == "select":
+        if g_type in ("select", "fallback"):
             sb_outbounds.append({
                 "type": "selector",
                 "tag": name,
@@ -388,13 +485,33 @@ def _rule_target(target):
     return {"outbound": "direct" if target == "DIRECT" else target}
 
 
-def build_singbox_rules_from_template(template_path=None):
+def singbox_rule_set_url(mrs_url):
+    """母版 .mrs 规则集地址 → sing-box 同源 .srs 地址；没有已知同源 .srs 时返回 None。"""
+    for old, new in SINGBOX_URL_REWRITES:
+        if old in (mrs_url or ""):
+            url = mrs_url.replace(old, new)
+            return url[:-4] + ".srs" if url.endswith(".mrs") else url
+    return None
+
+
+def _remote_rule_set(tag, url):
+    return {"type": "remote", "tag": tag, "format": "binary", "url": url}
+
+
+def build_singbox_route_from_template(template_path=None):
     """
     从 template.yaml 提取全部进程分流、国内外域名、AI、Google、流媒体与广告拦截规则，
-    压缩合并为符合 sing-box 1.14+ 规范的高性能内存路由规则。
+    压缩合并为符合 sing-box 1.14+ 规范的路由规则，返回 (rules, rule_set)。
+    RULE-SET 用与母版同源的 .srs (标签沿用 rule-providers 名称)；GEOSITE/GEOIP 取同名远端规则集。
     """
     template = load_template(template_path)
     rules = template.get("rules", [])
+    providers = template.get("rule-providers") or {}
+    rule_sets, skipped = {}, []
+
+    def use_rule_set(tag, url):
+        rule_sets.setdefault(tag, _remote_rule_set(tag, url))
+        return {"rule_set": [tag]}
 
     base_rules = [
         {"action": "sniff"},
@@ -418,12 +535,22 @@ def build_singbox_rules_from_template(template_path=None):
             sb_rules.append({"domain_keyword": [parts[1]], **_rule_target(parts[2])})
         elif rtype == "DOMAIN" and len(parts) >= 3:
             sb_rules.append({"domain": [parts[1]], **_rule_target(parts[2])})
+        elif rtype == "RULE-SET" and len(parts) >= 3:
+            url = singbox_rule_set_url((providers.get(parts[1]) or {}).get("url"))
+            if url:
+                sb_rules.append({**use_rule_set(parts[1], url), **_rule_target(parts[2])})
+            elif parts[1] not in skipped:
+                skipped.append(parts[1])
         elif rtype == "GEOSITE" and len(parts) >= 3:
-            if parts[1] in ("geolocation-cn", "cn"):
-                sb_rules.append({"rule_set": ["geosite-cn"], "outbound": "direct"})
-        elif rtype == "GEOIP" and len(parts) >= 3:
-            if parts[1] in ("CN", "cn"):
-                sb_rules.append({"rule_set": ["geoip-cn"], "outbound": "direct"})
+            name = parts[1].lower()
+            sb_rules.append({**use_rule_set(f"geosite-{name}", f"{SINGBOX_GEO_CDN}/geosite/{name}.srs"),
+                             **_rule_target(parts[2])})
+        elif rtype == "GEOIP" and len(parts) >= 3 and parts[1].lower() != "lan":  # lan 由 ip_is_private 覆盖
+            name = parts[1].lower()
+            sb_rules.append({**use_rule_set(f"geoip-{name}", f"{SINGBOX_GEO_CDN}/geoip/{name}.srs"),
+                             **_rule_target(parts[2])})
+    if skipped:
+        print(f"      [提示] 规则集 {'、'.join(skipped)} 没有可用的 sing-box 同源 .srs，sing-box 配置未包含这些分流")
 
     # 合并相邻同类同目标（同出站或同为 reject 动作）的规则
     optimized = []
@@ -442,7 +569,12 @@ def build_singbox_rules_from_template(template_path=None):
         else:
             optimized.append(deepcopy(r))
 
-    return base_rules + optimized
+    return base_rules + optimized, list(rule_sets.values())
+
+
+def build_singbox_rules_from_template(template_path=None):
+    """只取 sing-box 路由规则 (规则集定义见 build_singbox_route_from_template)。"""
+    return build_singbox_route_from_template(template_path)[0]
 
 
 def inject_streaming_rules(rules, providers=None):
@@ -464,7 +596,7 @@ def render_clash_config(proxies, template_path=None):
     sorted_proxies = [dict(p) for p in sort_proxies(proxies)]
     template = load_template(template_path)
     front_fallback = [p.get("name") for p in sorted_proxies if isinstance(p, dict) and p.get("_front_fallback")]
-    groups = build_proxy_groups(sorted_proxies, front_fallback=front_fallback)
+    groups = resolve_proxy_groups(template.get("proxy-groups"), sorted_proxies, front_fallback=front_fallback)
     clean_proxies = [clean_proxy_dict(p) for p in sorted_proxies]
 
     config = deepcopy(template)
@@ -537,6 +669,8 @@ def render_clash_yaml_text(cfg, template_path=None):
         missing = []
         for key in GENERATED_SECTIONS:
             block = _top_level_block(out_lines, key)
+            if key == "proxy-groups" and block is not None and cfg.get(key) == template.get(key):
+                continue
             generated = dump_yaml({key: cfg[key]}).splitlines(keepends=True)
             if block is None:
                 missing += generated
@@ -641,11 +775,11 @@ def convert_singbox_to_clash_yaml(singbox_input, output_yaml_path, template_path
 def make_standard_singbox_config(cleaned_proxies, qualified_tags=None, sparkle_tags=None, template_path=None):
     """
     构建 100% 符合 sing-box 1.14+ 官方规范的完整配置结构。
-    策略组完全同步 Clash / Mihomo template.yaml 的 17 个标准策略组与分流规则体系：
-    ['🛡️ Front前置', '⚡ Fast自动选择', '🌏️ 节点选择', '🚀 自动选择', '🔄 手动切换',
-     '✨️ 综合全通', '🔀 AI 服务', '🇺🇸 Google', '✅ 解锁 AI', '✅ 解锁USAI',
-     '🇺🇸 美国节点', '🎬 国际流媒体', '🎥 奈飞解锁', '✨ 解锁Disney+',
-     '🔒️ 落地节点', '⛔️ 拦截广告', '↪️ 漏网之鱼']
+    策略组完全同步 Clash / Mihomo template.yaml 的 16 个标准策略组与分流规则体系：
+    ['🌏️ 节点选择', '🟢 最优节点', '🚀 自动选择', '🔄 手动切换', '✨️ 综合全通',
+     '🔀 AI 服务', '✅ 解锁 AI', '✅ 解锁 USAI',
+     '🎬 国际流媒体', '🎥 奈飞解锁', '✨ 解锁Disney+',
+     '🛡️ Front前置', '⚡ Fast自动选择', '🔒️ 落地节点', '⛔️ 拦截广告', '↪️ 漏网之鱼']
     """
     from core.clash_to_singbox import migrate_legacy_wireguard
     from core.parsers import parse_singbox_outbound
@@ -695,7 +829,9 @@ def make_standard_singbox_config(cleaned_proxies, qualified_tags=None, sparkle_t
     full_outbounds = sb_group_outbounds + processed_proxies + [{"type": "direct", "tag": "direct"}]
 
     # 4. 从 template.yaml 同步构建进程分流、AI、Google、国际流媒体与广告拦截规则
-    sb_rules = build_singbox_rules_from_template(template_path)
+    sb_rules, sb_rule_sets = build_singbox_route_from_template(template_path)
+    cn_tag = next((t for t in ("cn", "geosite-cn") if any(rs["tag"] == t for rs in sb_rule_sets)), None)
+    dns_cn_rules = [{"rule_set": cn_tag, "server": "dns_direct"}] if cn_tag else []
 
     return {
         "log": {
@@ -730,10 +866,7 @@ def make_standard_singbox_config(cleaned_proxies, qualified_tags=None, sparkle_t
                     "clash_mode": "Global",
                     "server": "dns_proxy"
                 },
-                {
-                    "rule_set": "geosite-cn",
-                    "server": "dns_direct"
-                }
+                *dns_cn_rules,
             ],
             "final": "dns_proxy",
             "strategy": "ipv4_only"
@@ -759,20 +892,7 @@ def make_standard_singbox_config(cleaned_proxies, qualified_tags=None, sparkle_t
             "default_domain_resolver": "dns_direct",
             "final": "↪️ 漏网之鱼",
             "rules": sb_rules,
-            "rule_set": [
-                {
-                    "type": "remote",
-                    "tag": "geosite-cn",
-                    "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs"
-                },
-                {
-                    "type": "remote",
-                    "tag": "geoip-cn",
-                    "format": "binary",
-                    "url": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs"
-                }
-            ]
+            "rule_set": sb_rule_sets,
         }
     }
 

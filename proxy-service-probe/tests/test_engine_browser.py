@@ -117,6 +117,27 @@ class ShieldBrowserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result['http_status'], status)
                 context.close.assert_awaited_once()
 
+    async def test_shield_check_limits_concurrent_targets(self):
+        import asyncio
+        active = 0
+        peak = 0
+        targets = [{"name": f"t{i}", "url": f"https://t{i}.example/", "markers": ("ok",)} for i in range(5)]
+
+        async def fake_probe(_browser, _proxy_url, target, wait_sec=8):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return {"status": "passed", "target": target["name"], "method": "browser"}
+
+        with patch.object(bmod, "_probe_one_browser", side_effect=fake_probe):
+            res = await bmod.shield_check(object(), "http://127.0.0.1:40000", targets=targets, concurrency=2)
+
+        self.assertEqual(len(res), 5)
+        self.assertLessEqual(peak, 2)
+        self.assertEqual(peak, 2)
+
 
 class PlaybackObserverTests(unittest.TestCase):
     @classmethod

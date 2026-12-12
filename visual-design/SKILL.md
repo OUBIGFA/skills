@@ -1,40 +1,85 @@
 ---
 name: visual-design
-description: 创建或评审界面的排版、布局、颜色与交互视觉时使用。
+description: 创建、优化或评审界面（含移动 App、桌面应用与网页/网站）的信息层级、排版、布局、颜色、动效与交互体验时使用。
 metadata:
-  short-description: Restraint-focused visual design rules
+  short-description: User-first, restraint-focused UI and interaction design rules
 ---
 
-Apply these principles to every UI decision — layout, typography, color, components, motion, and spacing.
+创建、优化或评审界面时，以“用户第一时间能判断、好操作”为最高准则，配合克制、留白充足的极简视觉体系。项目已有明确约定与本技能冲突时，以项目约定为准。
 
-## Typography
+## 最高准则、分级介入与三阶信息分层
 
-- **No undersized text.** Small labels and captions must stay legible; never let secondary text drop below a comfortable reading size.
-- **No heavyweight type.** Especially for headings: prefer medium or semibold over bold/black. Use size and spacing for hierarchy, not sheer font-weight.
+- 改动任何页面前，先确定两个问题：用户最先需要确认什么状态；用户在这里要完成什么核心操作。
+- **先诊断分级，不盲目推翻好界面**：先对照真实画面盘点缺陷——重度 AI 套路界面先确立产品五项定调（产品定位、具体气质词、物质世界、1–2 个内容焦点、1 项专属细节）再按层序精修；局部瑕疵界面沿用既有品牌与布局只做定点清理；已达标界面如实告知并最多给 2–3 条精确微调建议，绝不为改而改。
+- **安静外壳 + 内容焦点（拒绝二次模板化）**：让导航、背景、边框与常规控件保持安静（微染中性灰阶 + 单一强调色），把丰富色彩与质感集中到 **1–2 个属于该产品的内容焦点**（如多系列主图表、领域实物预览或贴合世界观的主视觉），既不把发光渐变铺满外壳，也不退化成“换个产品名也能套用”的无性格灰黑模板。
+- 不为了画面极简隐藏关键可用状态（例如列表项已就绪与未就绪、当前报错或必填限制）。
+- 将界面信息固定分为三层：
+  1. **主角层**：对象名称、核心正文、关键可用状态与本区域唯一主操作。用字重、主文字色与留白突出，放在视线起点。
+  2. **次要元信息与可选说明层**：用途、体积、计数、作用域、语种概况、匹配分、默认保护规则等。结构化短值放角落或标题下方的紧凑胶囊标签；整句可选说明收进 `(i)` 悬停提示或触发元素的 Tooltip，不铺在主阅读路径中。
+  3. **风险与错误层**：不可逆后果、格式或容量限制、配置缺失与具体报错原因。始终留在正文醒目位置并写短，不藏进胶囊或悬停提示。
+- **文案与数据纪律**：删除寒暄标题（如 `Welcome back! 👋`）、标语空话（“赋能、无缝、AI 驱动一切”）、未核实夸张背书及重复说明；页面标题直写当前视图或时间范围，占位符极简（如“搜索”），涨跌指标写明对比基准（如 `+12% 较上月`）；界面文本零感叹号，标题、标签、按钮与短说明句末不加句号；预览与测试数据必须业务自洽，禁用 `123,456` 或 `[X]`。
 
-## Layout & Components
+## 布局、色彩、图标与排版
 
-- **Minimize cards.** Prefer flat sections, subtle dividers, or whitespace separation. Cards are reserved for genuinely self-contained, interactive, or modal content — not for every content block.
-- **No card-in-card.** Never nest a card inside another card. If grouping is needed, use padding, borders, or background tonal shifts on the outer container.
-- **Reduce shadow usage.** Default to no shadow. If depth is needed, use a single, very subtle shadow at most. Never stack multiple shadow layers.
-- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+- **禁止大框套小框**：不嵌套卡片。优先用留白、对齐或外层容器底色区分分组；卡片只用于独立、可交互或模态内容。
+- **克制细线（Hairlines）**：留白能分清时不画分割线；确实需要边界时只用主文字色 `6%–10%` 不透明度的单条细线，禁用彩色或霓虹描边。
+- **栅格、内外边距与同心圆角**：
+  - 间距取 `4px` 整数倍（小控件微调允许 `2px`），同类元素同高同距。
+  - 保持容器内边距大于组内元素间距（推荐 `外内边距 >= 1.5× 组内间距`），且组内间距小于组间间距。
+  - 将图标列、文本起点与数字列各自垂直成列对齐。
+  - 按公式 `外圆角 = 内圆角 + 内边距` 计算嵌套圆角（小控件 `4–10px`，卡片与大面板 `12–40px`）。
+  - 父子容器存在内边距时，禁止使用相同圆角值。内边距大于外圆角时，将内圆角钳制在 `4–6px`；全圆角胶囊（`9999px`）嵌套保持同心，禁止把全部控件做成满胶囊。
+- **滚动条零遮挡**：所有可滚动列表、侧栏、弹窗、下拉菜单与内容面板，必须为滚动条轨道预留独立留白通道（按实际滚动条轨道宽度，常见桌面覆盖式滚动条至少预留 `12px`），严禁滚动条压住文字、图标、行尾操作按钮或条目/卡片的底色色块（含置顶底色、选中高亮、悬停底色与卡片背景）。优先将外层水平内边距收敛到滚动容器自身，使滚动条落在留白槽内且与上方标题栏、搜索框保持左右对齐。
+- **克制用色与色阶体系**：
+  - 常规外壳使用低饱和中性色阶占约 `90%`（`60%` 主底色 + `30%` 次级表面），文字与 `1px` 细线占 `6%–10%`（约 `8%`），单一强调色控制在 `<= 10%`（极简外壳目标 `<= 2%–3%`）。应用与仪表盘表面保持微染纯灰感不偏色。
+  - 围绕主色与微染中性灰建立 `50–900` 固定色阶，收敛为 `primary / secondary / muted` 三级文本角色并按语义职责命名，禁止临时另造零散色值。
+  - 禁止跨色相表面渐变、渐变文字、彩色外发光/阴影与弥散光斑；浮层最多使用一层微染轻阴影。
+- **语义专色与完整交互态**：选定的可点击强调色只用于主操作、链接、激活导航与关键就绪态，不复用到不可点击的标题或普通图标；红/绿/黄状态色专用于错误/成功/警告，不作普通装饰。交互控件完整定义 Default / Hover / Pressed / Focused / Disabled 五态（优先在同色阶上下取阶，聚焦配清晰外环）。
+- **对比度、深色模式与多通道表达**：普通正文、次要文字与胶囊标签在浅色、深色和高对比模式下均达到 `>= 4.5:1` 文本对比度；浅色背景避免 `#f5f5f5` / `#e8e8e8` 等过浅边框或文字（主文字参考 `#181818`，次要文字参考 `#6A6A6A`）。深色模式不简单反转黑白，在没有特殊指定时默认采用 `#16161D`（本征灰 / Eigengrau）作为深色主基底，配合略浅表面阶梯表达深度，并适度降低高亮色饱和度。任何错误、列表状态与图表均不单靠颜色区分，需辅以图标、短文案、字重或标签。
+- **统一线性图标（零 Emoji）**：严禁用 Emoji 充当界面图标、标签装饰或状态符（如 `✨ 🚀 🔥`）；统一采用单一线性图标集（`16` 或 `18px`、`1.5px` 线宽、固定图标盒宽度），颜色跟随所在文本角色，删去无信息量的装饰图标。
+- **语种适配排版、数字与图表层级**：按语种设置字重与行高——**中日韩（CJK）标题取 `600–700`、正文行高 `1.5–1.7`**，**纯西文标题取 `400–600`**，均禁用 `800–900` 超粗字重；**CJK 与 RTL 严禁斜体**，西文标签用 Sentence case（禁宽字距 `ALL CAPS`），小字禁负字距，不缩小字号硬塞文案。全屏同维度数字统一格式并开 `tabular-nums`。统计卡只展示数字与带基准变化量（不塞装饰迷你图）；同屏最多 1 张主图表挑大梁，单图以 1 个强调色突出关键序列、其余退入中性灰阶。不用彩虹色装饰圆点；列表状态用单一强调色/中性圆环、字重对比与紧凑胶囊组合表达。
 
-## Website Restoration
+## 交互、稳定性与动效
 
-- **Inspect before recreating.** Only for restoration/recreation tasks, inspect the actual page content and relevant JavaScript/CSS using the available browser/CDP tools before making implementation decisions; ordinary UI work does not require a CDP setup.
+- **热区扩展**：视觉图标保持克制尺寸（`<= 24px`）；将不可见点击热区向外扩至 `>= 44×44px`，不放大可见图形，不破坏对齐。
+- **空间连续性与就地微变形**：
+  - 切换选项、页签、下拉菜单或显隐提示时，保持外框、标题、同排控件与底部主按钮原位不动。
+  - 锁定所有下拉选择框（`Select / Combobox`）的宽高及其所在栏位、弹窗或页面尺寸，严禁随当前选中项文案长短变化：容器驱动型在固定槽位内单行省略并配完整悬停提示，行内自适应型按全部候选项最大宽度一次定宽，禁止撑宽容器、挤动同排控件或触发意外换行。
+  - 复制、轻量本地保存等低风险可逆操作，在按钮内部执行就地状态微变形（`150ms` 切换图标与文案，停留 `1.6–2.0s` 后复原），并用单格网格叠放或固定 `min-width` 锁定按钮宽度零跳动；禁止用全局 Toast 打断常规轻量操作。
+- **滚动穿透阻断与位置恢复**：
+  - 为所有可滚动弹窗、抽屉与浮层设置 `overscroll-behavior: contain`（或原生滚动边界隔离），阻止内层滚到底时带动底层页面滚动。
+  - 从已滚动列表进入详情前记录当前滚动偏移；返回列表时立即恢复原位置，禁止重置到顶部。
+- **撤销优于确认**：可逆操作立即执行并给出清晰的一键撤销反馈；仅对不可逆或高破坏操作使用具名后果的二次确认弹窗。
+- **诚实反馈**：轻量低风险本地切换立即响应，失败时立刻回滚并说明原因；严禁对耗时任务、外部写盘或不可逆操作伪造成功状态。
+- **按意图与上下文显示**：只展示当前上下文适用的选项；低频次要按钮在悬停、聚焦或操作该区域时显示，并保证键盘焦点可达。禁用操作在悬停时说明原因。
+- **悬停提示（Tooltip）零重复**：严禁为已经完整可见的文本、标题、按钮标签或列表项添加复述相同文字的鼠标悬停提示。Tooltip 仅用于补充界面未直接展示的增量信息：纯图标或无文字手柄的动作名称、快捷键、禁用原因、额外元信息（如简写日期对应的完整时间、短路径对应的完整路径），或文本实际发生截断（出现 `…`）时**仅在截断状态下**按需展示完整内容；未截断时不弹出。
+- **指针精度与桌面多级菜单**：
+  - 桌面多级菜单同时实现开启延时、关闭延时与安全三角（当前指针与子菜单近侧上下端点构成的三角形内暂缓切换父菜单项）。
+  - 自定义滑块或拖拽控件在 `pointerdown` 时调用 `setPointerCapture`（`pointerup` / `pointercancel` 释放），并在关键默认值（如 `1.0x`）设 `±3%` 轨道宽度磁吸（连续精密取色器与逐帧时间轴除外）；按下后移出目标再松手时执行指针取消。
+- **连续性与功能性动效**：
+  - 动效仅用于建立状态连续性、引导注意或确认操作；显式声明过渡属性，仅动画化 `transform`、`opacity`、`clip-path` 及颜色/边框，严禁 `transition: all` 与动画化宽高边距。
+  - 所有动效全程可随时打断，不锁输入；中途反向或切换目标时从当前帧平滑接管。
+  - 高频离散控件（开关、分段栏、滑动页签）使用 `200–260ms`（基准 `240ms`）阻尼弹簧 `cubic-bezier(0.22, 1.12, 0.36, 1)`，禁止使用 `linear` 或拖沓过渡；密集数据表、遮罩层与简单淡入淡出使用纯 `ease-out` 零过冲。
+  - 交互按钮按下时施加 `scale(0.97)`（紧凑图标按钮 `0.94`，`70–90ms` `ease-out`），松手 `160–200ms` 阻尼回弹至 `1.0`；行内链接与通栏大卡片不做按压缩放。
+  - 居中弹窗入场使用 `opacity: 0, scale(0.96), translateY(6px)` 耗时 `220ms` `ease-out`，退场加快至 `150ms`；遮罩层使用 `180ms` 纯透明度淡入淡出。
+  - 列表首次入场错峰 `30–45ms`、Y 轴位移 `8–12px`，总延迟封顶 `<= 220ms`；实时筛选与重复切页跳过错峰。
+  - 连续空间展开/收起使用快起慢收 `cubic-bezier(0.32, 0.72, 0, 1)`，旧内容前段淡出、新内容过半淡入避免重影；桌面端保持局部且取移动端约 `2/3` 时长，绝不缩放整窗，窗口改尺寸与断点切换不做动画。
+  - 禁止夸张弹跳、纯装饰悬停上浮/放大及非实时元素的呼吸闪烁循环（如 `animate-pulse`）。
+  - 系统开启 `prefers-reduced-motion: reduce` 时，移除位移、缩放与过冲，仅保留 `120–150ms` 纯透明度淡入淡出。
 
-## Visual Indicators
+## 按需参考资料
 
-- **Avoid status dots.** Use text labels, icons, or subtle background tints instead of colored dots to convey state.
+- 需要去除界面“AI 模板感 / Vibecoded 痕迹”、做分级审计、确立产品五项定调、按九遍层序（间距→色彩→图标→文案→排版→布局→组件与图表细节→视觉→动效）精修或设计统计卡与图表主次时，读取 [anti-slop-craft.md](references/anti-slop-craft.md)。
+- 需要治理“文字墙”、建立共享胶囊/`(i)` 提示原语或改造列表、设置页、弹窗与审阅视图时，读取 [information-hierarchy.md](references/information-hierarchy.md)。
+- 需要搭建配色方案、参考 `90 / 8 / 2` 极简外壳比例、选用微染中性灰阶参考值（Graphite / Warm / Ink）、定义语义色 Token、设计交互五态、适配深色明度海拔与细边线或校准感知亮度时，读取 [color-system.md](references/color-system.md)。
+- 涉及中日韩（CJK）、中西混排、阿拉伯语/希伯来语（RTL）或多语言界面的字体加载、字重行高、断行标点、逻辑属性镜像与双向文本隔离时，读取 [typography-i18n.md](references/typography-i18n.md)。
+- 需要优化页面跳转、卡片/面板展开、搜索筛选、页签切换、列表重排的连续转场，或核对阻尼弹簧参数、按压深度、弹窗非对称时序、列表错峰封顶、多端原生共享元素 API、防重影时序与动效验收时，读取 [motion-continuity.md](references/motion-continuity.md)。
+- 需要系统优化交互体验（意图驱动、自解释、渐进式披露、空间连续性、热区扩展、滚动穿透阻断、滚动位置恢复、指针捕获、就地微变形、键盘优先、乐观更新、撤销、边缘状态）或核对 UX 理论边界时，读取 [user-first-interaction.md](references/user-first-interaction.md)。
+- 需要设计、重做或评审网站、落地页、品牌/产品页、作品集及公开 Web 界面时，读取 [web-design.md](references/web-design.md)（其中品牌/展示型网页的色彩、首屏构图、真实产品预览、成套视觉锚点与统一光影前缀、生图融合与反装饰套路以该文件为准）。
+- 需要设计、重做或评审移动 App 界面、交互式 App 原型或多屏应用套件时，读取 [app-design.md](references/app-design.md)（包含设计流派锚定与黑名单、单屏主角构图与安全区、写实主体透明抠图资产管线、假专业噪音清扫、物理手感与多屏状态联动，以及 `@2x` 读图自检闭环）。
 
-## Color
+## 渲染验收与网站还原
 
-- **Lift contrast on white.** On white or near-white backgrounds, avoid very light grays (e.g., #f5f5f5, #e8e8e8). Use grays with enough contrast to be clearly visible without squinting.
-- **Muted saturation by default.** Keep colors subdued unless the design explicitly calls for vibrant accents. Favor desaturated or toned-down palettes for a calm, professional feel.
-
-## Motion
-
-- **Purpose-driven only.** Every animation must serve a clear functional goal — guiding attention, confirming action, or smoothing state transitions. If an effect exists purely for visual flair, remove it.
-- **No gratuitous hover lift.** Do not use hover-triggered translateY/shadow/scale effects on cards, buttons, or list items unless the elevation is genuinely needed to communicate interactivity that is otherwise ambiguous.
-- **Restrained duration and distance.** Keep transitions short (150–250ms) and movements small. Large bouncy or elastic easing feels noisy; prefer linear or ease-out.
-
+- 以真实渲染画面为准，在真实页面上下文中判断配色，不凭孤立色块或代码计算属性代替视觉验收。修改后检查真实窗口、浏览器页面或离屏截图中的对齐、换行、留白、对比度与遮挡，同时执行**灰度测试**（转为黑白检查主次层级是否清晰）与**换名测试**（替换产品名后检查文案、焦点视觉与专属细节是否退化为任意产品可套用的通用模板）；修复后再复看。
+- 验收矩阵覆盖浅色/深色、默认语言/长文案语言/目标语种（CJK 字体加载与断行、RTL 镜像与双向隔离）、正常/最小窗口、高文字缩放、就绪与未就绪混合态、小图标热区 `>= 44×44px`、浮层滚动穿透阻断、列表返回滚动位置恢复、就地确认按钮零宽度跳动，以及动效中途打断反转与“减少动态效果”降级态。
+- 仅在还原或复刻指定网页时，先用浏览器或 CDP 工具检查实际页面内容与样式再实现；普通界面开发不需要 CDP。

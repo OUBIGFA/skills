@@ -46,6 +46,12 @@ class TestDecide(unittest.TestCase):
         self.assertTrue(decide(ev(loss_rate=15.0), None, Options()).sparkle)
         self.assertFalse(decide(ev(loss_rate=15.0), None, Options(key_max_loss_rate=10.0)).sparkle)
 
+    def test_huggingface_failure_strips_sparkle_and_ai(self):
+        prior = parse_name("🇯🇵 ✨️❇️日本_1")
+        b = decide(ev(ai={**AI_ALL, "huggingface": False}), prior, Options())
+        self.assertFalse(b.ai)
+        self.assertFalse(b.sparkle)
+
     def test_unstable_egress_blocks_ai(self):
         self.assertFalse(decide(ev(geo={"egress_stable": False, "is_pool": False}), None, Options()).ai)
 
@@ -92,6 +98,26 @@ class TestDecide(unittest.TestCase):
     def test_landing_from_path(self):
         self.assertTrue(decide(ev(path="front"), None, Options()).landing)
         self.assertFalse(decide(ev(), parse_name("🇯🇵 日本_2_Lnd"), Options()).landing)
+
+    def test_yt_badge_only_without_sparkle(self):
+        # 有 ✨️ 时不加 _YT
+        b_sparkle = decide(ev(youtube=True), None, Options())
+        self.assertTrue(b_sparkle.sparkle)
+        self.assertFalse(b_sparkle.yt)
+        # 无 ✨️ 但能匿名播放 YouTube 时加 _YT
+        b_no_sparkle = decide(ev(youtube=True, shield={**GOOD_SHIELD, "waf_score": 50}), None, Options())
+        self.assertFalse(b_no_sparkle.sparkle)
+        self.assertTrue(b_no_sparkle.yt)
+        # 不能播放 YouTube 时不加 _YT
+        b_no_yt = decide(ev(youtube=False, shield={**GOOD_SHIELD, "waf_score": 50}), None, Options())
+        self.assertFalse(b_no_yt.yt)
+        # 未测 YouTube 时，原名带 _YT 或失去 ✨️ 时继承 _YT
+        self.assertTrue(decide(ev(youtube=None, shield={**GOOD_SHIELD, "waf_score": 50}),
+                               parse_name("🇯🇵 ❇️日本_1_YT"), Options()).yt)
+        self.assertTrue(decide(ev(youtube=None, shield={**GOOD_SHIELD, "waf_score": 50}),
+                               parse_name("🇯🇵 ✨️❇️日本_1"), Options()).yt)
+        self.assertFalse(decide(ev(youtube=False, shield={**GOOD_SHIELD, "waf_score": 50}),
+                                parse_name("🇯🇵 ❇️日本_1_YT"), Options()).yt)
 
 
 class TestResidential(unittest.TestCase):

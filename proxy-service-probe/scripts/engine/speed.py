@@ -707,15 +707,32 @@ def assess_contention(measured, monitor, capacity_floor=0.0, service_busy=None):
 # ---------------- 运行 Profile ----------------
 # 运行环境 Profile: 同一套测试与判据，只按运行位置调整资源参数。
 # 
-# - local: 家宽/办公网络。测速严格串行 (节点间不抢本机带宽)，带宽上限 40 Mbps (高于 Key 门槛，又不长时间占满家宽)。
+# - local: 家宽/办公网络。直连测速严格串行 (节点间不抢本机带宽)，带宽上限 40 Mbps (高于 Key 门槛，又不长时间占满家宽)。
 # - ci:    GitHub Actions 等云端 Runner。带宽充裕，测速 2 路并发缩短耗时，带宽上限 50 Mbps。
+# 
+# 落地测速 (经前置) 只判 Fast (稳态 >= 12 且最低 >= 6) 与淘汰 (稳态 < 6)，不参与 Key 评选与前置排名，
+# 因此可用较低的单路上限多路并行：local 每路 20 Mbps、最多 2 路，总占用与直连测速相同 (40 Mbps)。
+# 实际路数按本轮实测链路容量决定 (landing_parallelism)，容量不明时退回串行。
 # 
 # 两种 Profile 的门槛、观测窗与评选规则完全一致；差异只影响耗时与对本机网络的占用。
 # 云端测得的是"节点出口到 CDN"的能力，不包含国内家宽到节点这一段线路，报告中以 vantage 字段区分。
 PROFILES = {
-    "local": {"rate_limit_mbps": 40.0, "speed_concurrency": 1, "vantage": "本机网络 -> 节点 -> CDN"},
-    "ci": {"rate_limit_mbps": 50.0, "speed_concurrency": 2, "vantage": "云端机房 -> 节点 -> CDN"},
+    "local": {"rate_limit_mbps": 40.0, "speed_concurrency": 1, "landing_rate_limit_mbps": 20.0,
+              "landing_concurrency": 2, "vantage": "本机网络 -> 节点 -> CDN"},
+    "ci": {"rate_limit_mbps": 50.0, "speed_concurrency": 2, "landing_rate_limit_mbps": 50.0,
+           "landing_concurrency": 2, "vantage": "云端机房 -> 节点 -> CDN"},
 }
+PROFILE_KEYS = ("rate_limit_mbps", "speed_concurrency", "landing_rate_limit_mbps", "landing_concurrency")
+# 多路落地测速合计不超过实测链路容量的该比例 (与干扰判定的饱和线一致)
+LANDING_CAPACITY_SHARE = SATURATION_RATIO
+
+
+def landing_parallelism(capacity_mbps, rate_limit_mbps, max_concurrency):
+    """落地测速同时进行的路数：实测容量 × 0.8 能容纳几路满速测速，限制在 1..max_concurrency；容量未知时 1。"""
+    if not capacity_mbps or not rate_limit_mbps or rate_limit_mbps <= 0:
+        return 1
+    fit = int(capacity_mbps * LANDING_CAPACITY_SHARE // rate_limit_mbps)
+    return max(1, min(max_concurrency or 1, fit))
 
 
 def detect_profile(environ=None):
@@ -733,7 +750,7 @@ def apply_profile(args, environ=None):
     """
     name = args.profile if args.profile in PROFILES else detect_profile(environ)
     settings = PROFILES[name]
-    for key in ("rate_limit_mbps", "speed_concurrency"):
+    for key in PROFILE_KEYS:
         if getattr(args, key, None) is None:
             setattr(args, key, settings[key])
     args.profile = name
@@ -752,7 +769,11 @@ def add_speed_arguments(parser):
     parser.add_argument("--rate-limit-mbps", type=float, default=None,
                         help=f"测速带宽上限 (Mbps；默认 local 40 / ci 50，须不低于 Key 门槛且不超过 {MAX_RATE_LIMIT_MBPS:.0f})")
     parser.add_argument("--speed-concurrency", type=int, default=None,
-                        help="同时测速的节点数 (默认 local 1 严格串行 / ci 2)")
+                        help="同时测速的直连节点数 (默认 local 1 严格串行 / ci 2)")
+    parser.add_argument("--landing-concurrency", type=int, default=None,
+                        help="落地节点 (经前置) 测速最多同时几路 (默认 2；实际按实测链路容量决定，不同前置才能并行)")
+    parser.add_argument("--landing-rate-limit-mbps", type=float, default=None,
+                        help="落地测速单路带宽上限 (Mbps；默认 local 20 / ci 50，须不低于 Key 门槛)")
     parser.add_argument("--speed-duration", type=float, default=DEFAULT_MAX_OBSERVE_SECONDS,
                         help=f"单节点最长观测秒数 (至少观测 {MIN_OBSERVE_SECONDS} 秒；默认 {DEFAULT_MAX_OBSERVE_SECONDS})")
     parser.add_argument("--min-speed-mbps", type=float, default=DEFAULT_MIN_STABLE_MBPS,
@@ -776,6 +797,13 @@ def validate_speed_options(args):
         return f"--rate-limit-mbps 不能超过 {MAX_RATE_LIMIT_MBPS} (超出测速文件容量)"
     if args.speed_concurrency < 1:
         return "--speed-concurrency 必须 >= 1"
+    landing_rate = getattr(args, "landing_rate_limit_mbps", None)
+    if landing_rate is not None and not args.min_speed_mbps <= landing_rate <= MAX_RATE_LIMIT_MBPS:
+        return (f"--landing-rate-limit-mbps {landing_rate} 须在合格门槛 {args.min_speed_mbps} 与 "
+                f"{MAX_RATE_LIMIT_MBPS:.0f} 之间")
+    landing_lanes = getattr(args, "landing_concurrency", None)
+    if landing_lanes is not None and landing_lanes < 1:
+        return "--landing-concurrency 必须 >= 1"
     if args.speed_duration < MIN_OBSERVE_SECONDS:
         return f"--speed-duration 不能小于 {MIN_OBSERVE_SECONDS} 秒 (爬升慢的节点需要足够观测时间)"
     if args.drop_below_mbps and args.drop_below_mbps > args.min_speed_mbps:

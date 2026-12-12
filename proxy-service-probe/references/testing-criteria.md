@@ -82,13 +82,13 @@
 | **Claude (Anthropic)** | 模型端点：`https://api.anthropic.com/v1/models` | 返回 `401`（Unauthorized）或 `200` 即判定解锁（证明成功到达模型网关）。 | 返回 `403` 且正文含 `Request not allowed` 判定为地区封锁。 |
 | **Gemini (Google)** | 页面端点：`https://gemini.google.com/` | 页面可用性标记 `45631641` 为 `true` 且非送中。标记缺失记未知，不通过（不按地区码推断可用）。 | 标记为 `false`、或 Google 观测地区为 `CN`。 |
 | **Groq** *(新增)* | 1. `https://console.groq.com/`<br>2. `https://chat.groq.com/`<br>3. `https://api.groq.com/openai/v1/models` | Console 与 Chat 均返回 `200` 且无阻断正文；模型接口返回 `401`（未授权提示 `invalid_api_key`）或 `200`。 | 任一端点返回 `403` 且正文含 `Access denied. Please check your network settings.`，或遭遇 Cloudflare 质询盾。 |
-| **Hugging Face** *(新增)* | 1. `https://huggingface.co/`<br>2. `https://huggingface.co/api/models?limit=1` | 首页返回 `200` 且含 `huggingface` 特征；且轻量 API 返回 `200` 并成功解析模型数据 JSON。 | 状态码 `403`、`1020`、出现 Cloudflare 质询拦截特征或 GFW SNI 重置。 |
+| **Hugging Face** | 1. `https://huggingface.co/`<br>2. `https://huggingface.co/api/models?limit=1`<br>3. Git 文件下载：`.../hf-internal-testing/tiny-random-gpt2/resolve/main/config.json`<br>4. LFS / Xet-Bridge CDN 下载：`HEAD .../resolve/main/pytorch_model.bin` 跟随重定向 `Range` 流式下载 4 KB<br>5. Xet CAS 分块下载（有 `X-Xet-Hash` 时）：`xet-auth` → `cas-server.xethub.hf.co/v1/reconstructions/...` → 签名 xorb `Range` 下载 1 KB | 首页与模型 API 均 `200`；Git `config.json` 成功下载并解析；LFS CDN 返回 `206`/`200` 非 HTML 有效载荷（`Content-Range` 与 `X-Linked-Size` 一致且含 PyTorch ZIP 魔数 `PK\x03\x04`）；Xet CAS 与 xorb 块下载均通过（复用 `huggingface/huggingface_hub` 下载协议）。 | 任一环节返回 `403`/`451`/`1020`/`429`、出现 Cloudflare / CloudFront / Anubis 人机拦截页、跳转缺失、字节截断/魔数不符或连接超时/重置。 |
 | **Grok (xAI)** *(新增)* | 1. `https://grok.com/`<br>2. `https://api.x.ai/v1/models` | `grok.com` 返回 `200` 且正文含 `cdn.grok.com` 或 `grok` 标志；无 CF 质询头；模型接口返回 `401`（未授权提示 `No credentials presented`）或 `200`。 | 超时（GFW 阻断）、返回 `403`/`451`、或响应含 `cf-mitigated: challenge` / `Just a moment` / `not available in your region`。 |
 
 - **AI 服务全解锁条件 (`❇️` 徽章)**：
-  出口稳定 + 真实出口非送中 + ChatGPT 通过 + Claude 通过 + Gemini 通过 + Hugging Face 通过 + Grok 通过（剔除 Groq，5 项全通即授予 `❇️`）。
+  出口稳定 + 真实出口非送中 + ChatGPT 通过 + Claude 通过 + Gemini 通过 + Hugging Face 完整访问与下载通过 + Grok 通过（剔除 Groq，5 项全通即授予 `❇️`）。
 - **综合全通能力徽章 (`✨️` 徽章)**：
-  必须同时满足：**AI 核心全通 + 成功解锁 Groq + YouTube 免登实播通过 + WAF 免盾分数与直通站数达标 + 丢包率达标（各阈值以代码为准）**。只有解锁 Groq 才能给 `✨️`！
+  必须同时满足：**AI 核心全通（所有 `✨️` 节点必须能完整访问 `huggingface.co` 并从 `huggingface.co` 下载内容）+ 成功解锁 Groq + YouTube 免登实播通过 + WAF 免盾分数与直通站数达标 + 丢包率达标（各阈值以代码为准）**。只有解锁 Groq 且通过 Hugging Face 下载验证才能给 `✨️`！
 
 ---
 
@@ -152,7 +152,7 @@
 
 ### 5.3 持续下载测速规范 (按真实 YouTube 播放校准，主动要求时启用)
 - **触发条件**：仅在用户显式要求测速或传入 `--speed-test` 时激活；本地与 GitHub Actions 同一套判据。
-- **执行时机**：两种内核共用双线调度。直连节点一判活即入服务线与测速线，不等整批；本地测速严格串行（`--speed-concurrency 1`），云端默认 2 路。任务互斥保护节点及其前置，受并行检测干扰且未达标时延后到服务线结束再测。落地测速等待直连前置最终带宽及出口证据（含空闲重测），不把“前置还没测完”误作“没有前置”。
+- **执行时机**：两种内核共用双线调度。直连节点一判活即入服务线与测速线，不等整批；本地直连测速严格串行（`--speed-concurrency 1`），云端默认 2 路；落地测速只判 Fast 与淘汰，每路上限 `--landing-rate-limit-mbps`（本地 20），在直连节点服务检测全部完成后按实测链路容量经不同前置最多 `--landing-concurrency`（默认 2）路并行，容量未知时串行。任务互斥保护节点及其前置，受并行检测干扰且未达标时延后到服务线结束再测。落地测速等待直连前置最终带宽及出口证据（含空闲重测），不把“前置还没测完”误作“没有前置”。
 - **测速目标**（`--speed-target` 可指定单一 URL 覆盖）：
   1. `https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg`（约 280MB，Google 边缘 CDN，与 YouTube 同网络）；
   2. `https://speed.cloudflare.com/__down?bytes=50000000`（仅当 Google 目标连不上或返回非二进制载荷时回退）。
@@ -219,8 +219,8 @@ Key 节点是专门用于在落地节点（`_Lnd`/`_USAI`）建立多跳链路�
 ### 6.2 标签位解析
 1. **国旗 Emoji**：根据 `geo_decision.cc` 生成。送中节点保留已确认的实际属地并附 `_⚠️CN`；普通强分歧/证据不足用 `🏳️ 未知`，不拿原名当检测结论。
 2. **前置能力徽章（国旗后、国名前，严格有序: ✨️ > 🏠 / ♥️ > ❇️ > Key > Fast > Go > Mid）**：
-   - **`✨️`**：综合全通能力徽章（必须同时满足：① AI 五大全通 + Groq 解锁；② YouTube 免登录实播通过；③ 免盾通过且 WAF Shield Score ≥ 85、至少 4 站 PASS；④ 丢包率 < `--key-max-loss-rate`；⑤ 非 WARP、非送中）。cf-mitigated 不影响 ✨️，只影响 🏠 / ♥️。某一组成项本轮未测时（如 `--no-browser`），只有原名已带 ✨️ 且其余已测项全部通过才保留。
-   - **`❇️`**：AI 五大核心全解锁（OpenAI + Claude + Gemini + HuggingFace + Grok 均通过），且 OpenAI Sentinel 未判定重度降智。
+   - **`✨️`**：综合全通能力徽章（必须同时满足：① AI 五大全通（含 Hugging Face 完整访问与内容下载）+ Groq 解锁；② YouTube 免登录实播通过；③ 免盾通过且 WAF Shield Score ≥ 85、至少 4 站 PASS；④ 丢包率 < `--key-max-loss-rate`；⑤ 非 WARP、非送中）。cf-mitigated 不影响 ✨️，只影响 🏠 / ♥️。某一组成项本轮未测时（如 `--no-browser`），只有原名已带 ✨️ 且其余已测项全部通过才保留。
+   - **`❇️`**：AI 五大核心全解锁（OpenAI + Claude + Gemini + HuggingFace 完整访问与下载 + Grok 均通过），且 OpenAI Sentinel 未判定重度降智。
    - **🏠**：优质家宽专属徽章（具备真实家宽/双ISP特征且综合信誉分 >= 80，无任何 cf-mitigated 硬拦截，与 ♥️ 严格互斥；低分家宽剥离 🏠 改用纯英文 _ISP 后缀，专线家宽只保留 _IPLC）。
    - **♥️**：高信誉机房 IP（具备普通机房属性且综合信誉分 >= 80，无任何 cf-mitigated 硬拦截，与 🏠 严格互斥；送中/污染节点不授予）。
    - **`Key` / `Free`**：评选出的优质直连前置跳板节点。**只有具备“USAI”后缀的美国节点才将 Key 前缀改为 Free 前缀，Free 前缀继承美国节点的 Key 前缀的所有权重**（排序顺位、前置跳板入组资格等完全一致），其他符合 Key 标准的美国节点以及非美节点继续正常使用 Key 前缀。

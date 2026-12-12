@@ -1,0 +1,745 @@
+{
+  "schemaVersion": 1,
+  "scope": "Topinspo / Design Vocabulary",
+  "source": {
+    "page": "https://topinspo.design/vocabulary",
+    "asset": "https://topinspo.design/assets/posts-Bp6dk1qx.js",
+    "date": "2026-11-29",
+    "count": 85,
+    "pageSha256": "70cf8b522f0e9c35f6535a656b1e90061bc1824b9aa2a180cddcb6652297a63f",
+    "assetSha256": "00f0b744ff592fd1a6d1b9e50c24761ebbe89e33fe075854f746bf7b32338d9f"
+  },
+  "contentPolicy": "词条名称与分类为采集索引；说明、提示与核查方法为独立编写的正例。",
+  "categories": [
+    {
+      "english": "Spacing",
+      "chinese": "间距",
+      "count": 8,
+      "reference": "spacing.md"
+    },
+    {
+      "english": "Typography",
+      "chinese": "排版",
+      "count": 10,
+      "reference": "typography.md"
+    },
+    {
+      "english": "Color",
+      "chinese": "颜色",
+      "count": 8,
+      "reference": "color.md"
+    },
+    {
+      "english": "Shape",
+      "chinese": "形状",
+      "count": 9,
+      "reference": "shape.md"
+    },
+    {
+      "english": "Depth",
+      "chinese": "层次",
+      "count": 6,
+      "reference": "depth.md"
+    },
+    {
+      "english": "Motion",
+      "chinese": "动效",
+      "count": 11,
+      "reference": "motion.md"
+    },
+    {
+      "english": "Layout & UI",
+      "chinese": "布局与组件",
+      "count": 21,
+      "reference": "layout-ui.md"
+    },
+    {
+      "english": "AI Patterns",
+      "chinese": "AI 界面",
+      "count": 12,
+      "reference": "ai-patterns.md"
+    }
+  ],
+  "terms": [
+    {
+      "slug": "padding",
+      "term": "Padding",
+      "category": "Spacing",
+      "sourceChinese": "内边距",
+      "displayChinese": "内边距",
+      "reference": "spacing.md#padding"
+    },
+    {
+      "slug": "gap",
+      "term": "Gap",
+      "category": "Spacing",
+      "sourceChinese": "条目间距",
+      "displayChinese": "条目间距",
+      "reference": "spacing.md#gap"
+    },
+    {
+      "slug": "line-height",
+      "term": "Line Height",
+      "category": "Spacing",
+      "sourceChinese": "行高",
+      "displayChinese": "行高",
+      "reference": "spacing.md#line-height"
+    },
+    {
+      "slug": "proximity",
+      "term": "Proximity",
+      "category": "Spacing",
+      "sourceChinese": "亲密性",
+      "displayChinese": "亲密性",
+      "reference": "spacing.md#proximity"
+    },
+    {
+      "slug": "whitespace",
+      "term": "Whitespace",
+      "category": "Spacing",
+      "sourceChinese": "留白",
+      "displayChinese": "留白",
+      "reference": "spacing.md#whitespace"
+    },
+    {
+      "slug": "divider-vs-space",
+      "term": "Divider vs. Space",
+      "category": "Spacing",
+      "sourceChinese": "分割线与留白",
+      "displayChinese": "分割线与留白",
+      "reference": "spacing.md#divider-vs-space"
+    },
+    {
+      "slug": "key-value-alignment",
+      "term": "Key-Value Alignment",
+      "category": "Spacing",
+      "sourceChinese": "键值对齐",
+      "displayChinese": "键值对齐",
+      "reference": "spacing.md#key-value-alignment"
+    },
+    {
+      "slug": "bottom-aligned-cta",
+      "term": "Bottom-Aligned CTA",
+      "category": "Spacing",
+      "sourceChinese": "卡片底对齐",
+      "displayChinese": "卡片底对齐",
+      "reference": "spacing.md#bottom-aligned-cta"
+    },
+    {
+      "slug": "hierarchy",
+      "term": "Hierarchy",
+      "category": "Typography",
+      "sourceChinese": "视觉层级",
+      "displayChinese": "视觉层级",
+      "reference": "typography.md#hierarchy"
+    },
+    {
+      "slug": "font-weight",
+      "term": "Font Weight",
+      "category": "Typography",
+      "sourceChinese": "字重",
+      "displayChinese": "字重",
+      "reference": "typography.md#font-weight"
+    },
+    {
+      "slug": "tracking",
+      "term": "Tracking",
+      "category": "Typography",
+      "sourceChinese": "字距",
+      "displayChinese": "字距",
+      "reference": "typography.md#tracking"
+    },
+    {
+      "slug": "tabular-numbers",
+      "term": "Tabular Numbers",
+      "category": "Typography",
+      "sourceChinese": "等宽数字",
+      "displayChinese": "等宽数字",
+      "reference": "typography.md#tabular-numbers"
+    },
+    {
+      "slug": "text-balance",
+      "term": "Text Balance",
+      "category": "Typography",
+      "sourceChinese": "标题平衡断行",
+      "displayChinese": "标题平衡断行",
+      "reference": "typography.md#text-balance"
+    },
+    {
+      "slug": "line-clamp",
+      "term": "Line Clamp",
+      "category": "Typography",
+      "sourceChinese": "多行截断",
+      "displayChinese": "多行截断",
+      "reference": "typography.md#line-clamp"
+    },
+    {
+      "slug": "baseline-alignment",
+      "term": "Baseline Alignment",
+      "category": "Typography",
+      "sourceChinese": "基线对齐",
+      "displayChinese": "基线对齐",
+      "reference": "typography.md#baseline-alignment"
+    },
+    {
+      "slug": "shortcut-hint",
+      "term": "Shortcut Hint",
+      "category": "Typography",
+      "sourceChinese": "快捷键徽标",
+      "displayChinese": "快捷键徽标",
+      "reference": "typography.md#shortcut-hint"
+    },
+    {
+      "slug": "middle-truncation",
+      "term": "Middle Truncation",
+      "category": "Typography",
+      "sourceChinese": "中间截断",
+      "displayChinese": "中间截断",
+      "reference": "typography.md#middle-truncation"
+    },
+    {
+      "slug": "inline-code",
+      "term": "Inline Code",
+      "category": "Typography",
+      "sourceChinese": "行内代码",
+      "displayChinese": "行内代码",
+      "reference": "typography.md#inline-code"
+    },
+    {
+      "slug": "accent",
+      "term": "Accent",
+      "category": "Color",
+      "sourceChinese": "强调色",
+      "displayChinese": "强调色",
+      "reference": "color.md#accent"
+    },
+    {
+      "slug": "contrast",
+      "term": "Contrast",
+      "category": "Color",
+      "sourceChinese": "对比度",
+      "displayChinese": "对比度",
+      "reference": "color.md#contrast"
+    },
+    {
+      "slug": "muted-text",
+      "term": "Muted Text",
+      "category": "Color",
+      "sourceChinese": "弱化文字",
+      "displayChinese": "弱化文字",
+      "reference": "color.md#muted-text"
+    },
+    {
+      "slug": "semantic-color",
+      "term": "Semantic Color",
+      "category": "Color",
+      "sourceChinese": "语义色",
+      "displayChinese": "语义色",
+      "reference": "color.md#semantic-color"
+    },
+    {
+      "slug": "tint-and-shade",
+      "term": "Tint & Shade",
+      "category": "Color",
+      "sourceChinese": "同色明暗阶",
+      "displayChinese": "同色明暗阶",
+      "reference": "color.md#tint-and-shade"
+    },
+    {
+      "slug": "disabled-state",
+      "term": "Disabled State",
+      "category": "Color",
+      "sourceChinese": "禁用态",
+      "displayChinese": "禁用态",
+      "reference": "color.md#disabled-state"
+    },
+    {
+      "slug": "destructive-action",
+      "term": "Destructive Action",
+      "category": "Color",
+      "sourceChinese": "危险操作",
+      "displayChinese": "危险操作",
+      "reference": "color.md#destructive-action"
+    },
+    {
+      "slug": "status-dot",
+      "term": "Status Dot",
+      "category": "Color",
+      "sourceChinese": "状态指示点",
+      "displayChinese": "状态指示点",
+      "reference": "color.md#status-dot"
+    },
+    {
+      "slug": "border-radius",
+      "term": "Border Radius",
+      "category": "Shape",
+      "sourceChinese": "圆角",
+      "displayChinese": "圆角",
+      "reference": "shape.md#border-radius"
+    },
+    {
+      "slug": "concentric-radius",
+      "term": "Concentric Radius",
+      "category": "Shape",
+      "sourceChinese": "同心圆角",
+      "displayChinese": "同心圆角",
+      "reference": "shape.md#concentric-radius"
+    },
+    {
+      "slug": "nested-cards",
+      "term": "Nested Cards",
+      "category": "Shape",
+      "sourceChinese": "卡片套娃",
+      "displayChinese": "嵌套卡片与内容分组",
+      "reference": "shape.md#nested-cards"
+    },
+    {
+      "slug": "hairline-border",
+      "term": "Hairline Border",
+      "category": "Shape",
+      "sourceChinese": "极细描边",
+      "displayChinese": "极细描边",
+      "reference": "shape.md#hairline-border"
+    },
+    {
+      "slug": "optical-alignment",
+      "term": "Optical Alignment",
+      "category": "Shape",
+      "sourceChinese": "视觉对齐",
+      "displayChinese": "视觉对齐",
+      "reference": "shape.md#optical-alignment"
+    },
+    {
+      "slug": "avatar-stack",
+      "term": "Avatar Stack",
+      "category": "Shape",
+      "sourceChinese": "叠加头像组",
+      "displayChinese": "叠加头像组",
+      "reference": "shape.md#avatar-stack"
+    },
+    {
+      "slug": "icon-container",
+      "term": "Icon Container",
+      "category": "Shape",
+      "sourceChinese": "图标容器",
+      "displayChinese": "图标容器",
+      "reference": "shape.md#icon-container"
+    },
+    {
+      "slug": "badge-counter",
+      "term": "Badge Counter",
+      "category": "Shape",
+      "sourceChinese": "数字角标",
+      "displayChinese": "数字角标",
+      "reference": "shape.md#badge-counter"
+    },
+    {
+      "slug": "aspect-ratio",
+      "term": "Aspect Ratio",
+      "category": "Shape",
+      "sourceChinese": "画幅比例",
+      "displayChinese": "画幅比例",
+      "reference": "shape.md#aspect-ratio"
+    },
+    {
+      "slug": "layered-shadow",
+      "term": "Layered Shadow",
+      "category": "Depth",
+      "sourceChinese": "多层阴影",
+      "displayChinese": "多层阴影",
+      "reference": "depth.md#layered-shadow"
+    },
+    {
+      "slug": "scrim",
+      "term": "Scrim",
+      "category": "Depth",
+      "sourceChinese": "遮罩层",
+      "displayChinese": "遮罩层",
+      "reference": "depth.md#scrim"
+    },
+    {
+      "slug": "edge-fade",
+      "term": "Edge Fade",
+      "category": "Depth",
+      "sourceChinese": "边缘渐隐",
+      "displayChinese": "边缘渐隐",
+      "reference": "depth.md#edge-fade"
+    },
+    {
+      "slug": "sticky-header",
+      "term": "Sticky Header",
+      "category": "Depth",
+      "sourceChinese": "吸顶层级",
+      "displayChinese": "吸顶层级",
+      "reference": "depth.md#sticky-header"
+    },
+    {
+      "slug": "floating-bar",
+      "term": "Floating Bar",
+      "category": "Depth",
+      "sourceChinese": "悬浮操作栏",
+      "displayChinese": "悬浮操作栏",
+      "reference": "depth.md#floating-bar"
+    },
+    {
+      "slug": "card-stack",
+      "term": "Card Stack",
+      "category": "Depth",
+      "sourceChinese": "层叠堆叠",
+      "displayChinese": "层叠堆叠",
+      "reference": "depth.md#card-stack"
+    },
+    {
+      "slug": "easing",
+      "term": "Easing",
+      "category": "Motion",
+      "sourceChinese": "缓动曲线",
+      "displayChinese": "缓动曲线",
+      "reference": "motion.md#easing"
+    },
+    {
+      "slug": "directional-motion",
+      "term": "Directional Motion",
+      "category": "Motion",
+      "sourceChinese": "方向过渡",
+      "displayChinese": "方向过渡",
+      "reference": "motion.md#directional-motion"
+    },
+    {
+      "slug": "spring",
+      "term": "Spring",
+      "category": "Motion",
+      "sourceChinese": "弹簧动效",
+      "displayChinese": "弹簧动效",
+      "reference": "motion.md#spring"
+    },
+    {
+      "slug": "stagger",
+      "term": "Stagger",
+      "category": "Motion",
+      "sourceChinese": "错峰出场",
+      "displayChinese": "错峰出场",
+      "reference": "motion.md#stagger"
+    },
+    {
+      "slug": "press-state",
+      "term": "Press State",
+      "category": "Motion",
+      "sourceChinese": "按压反馈",
+      "displayChinese": "按压反馈",
+      "reference": "motion.md#press-state"
+    },
+    {
+      "slug": "shared-element",
+      "term": "Shared Element",
+      "category": "Motion",
+      "sourceChinese": "共享元素过渡",
+      "displayChinese": "共享元素过渡",
+      "reference": "motion.md#shared-element"
+    },
+    {
+      "slug": "origin-aware-motion",
+      "term": "Origin-Aware Motion",
+      "category": "Motion",
+      "sourceChinese": "原点缩放",
+      "displayChinese": "原点缩放",
+      "reference": "motion.md#origin-aware-motion"
+    },
+    {
+      "slug": "hover-reveal",
+      "term": "Hover Reveal",
+      "category": "Motion",
+      "sourceChinese": "悬停显现",
+      "displayChinese": "悬停显现",
+      "reference": "motion.md#hover-reveal"
+    },
+    {
+      "slug": "loading-button",
+      "term": "Loading Button",
+      "category": "Motion",
+      "sourceChinese": "加载态按钮",
+      "displayChinese": "加载态按钮",
+      "reference": "motion.md#loading-button"
+    },
+    {
+      "slug": "exit-motion",
+      "term": "Exit Motion",
+      "category": "Motion",
+      "sourceChinese": "退场动效",
+      "displayChinese": "退场动效",
+      "reference": "motion.md#exit-motion"
+    },
+    {
+      "slug": "scroll-snap",
+      "term": "Scroll Snap",
+      "category": "Motion",
+      "sourceChinese": "滚动吸附",
+      "displayChinese": "滚动吸附",
+      "reference": "motion.md#scroll-snap"
+    },
+    {
+      "slug": "button-hierarchy",
+      "term": "Button Hierarchy",
+      "category": "Layout & UI",
+      "sourceChinese": "按钮主次",
+      "displayChinese": "按钮主次",
+      "reference": "layout-ui.md#button-hierarchy"
+    },
+    {
+      "slug": "touch-target",
+      "term": "Touch Target",
+      "category": "Layout & UI",
+      "sourceChinese": "点击热区",
+      "displayChinese": "点击热区",
+      "reference": "layout-ui.md#touch-target"
+    },
+    {
+      "slug": "empty-state",
+      "term": "Empty State",
+      "category": "Layout & UI",
+      "sourceChinese": "空状态",
+      "displayChinese": "空状态",
+      "reference": "layout-ui.md#empty-state"
+    },
+    {
+      "slug": "inline-validation",
+      "term": "Inline Validation",
+      "category": "Layout & UI",
+      "sourceChinese": "即时校验",
+      "displayChinese": "即时校验",
+      "reference": "layout-ui.md#inline-validation"
+    },
+    {
+      "slug": "skeleton",
+      "term": "Skeleton",
+      "category": "Layout & UI",
+      "sourceChinese": "骨架屏",
+      "displayChinese": "骨架屏",
+      "reference": "layout-ui.md#skeleton"
+    },
+    {
+      "slug": "popover-vs-tooltip",
+      "term": "Popover vs. Tooltip",
+      "category": "Layout & UI",
+      "sourceChinese": "浮层与提示",
+      "displayChinese": "浮层与提示",
+      "reference": "layout-ui.md#popover-vs-tooltip"
+    },
+    {
+      "slug": "modal-vs-drawer",
+      "term": "Modal vs. Drawer",
+      "category": "Layout & UI",
+      "sourceChinese": "弹窗与抽屉",
+      "displayChinese": "弹窗与抽屉",
+      "reference": "layout-ui.md#modal-vs-drawer"
+    },
+    {
+      "slug": "tabs-vs-segmented",
+      "term": "Tabs vs. Segmented",
+      "category": "Layout & UI",
+      "sourceChinese": "标签页与分段器",
+      "displayChinese": "标签页与分段器",
+      "reference": "layout-ui.md#tabs-vs-segmented"
+    },
+    {
+      "slug": "switch-vs-checkbox",
+      "term": "Switch vs. Checkbox",
+      "category": "Layout & UI",
+      "sourceChinese": "开关与复选框",
+      "displayChinese": "开关与复选框",
+      "reference": "layout-ui.md#switch-vs-checkbox"
+    },
+    {
+      "slug": "command-palette",
+      "term": "Command Palette",
+      "category": "Layout & UI",
+      "sourceChinese": "命令面板",
+      "displayChinese": "命令面板",
+      "reference": "layout-ui.md#command-palette"
+    },
+    {
+      "slug": "bento-grid",
+      "term": "Bento Grid",
+      "category": "Layout & UI",
+      "sourceChinese": "便当盒布局",
+      "displayChinese": "便当盒布局",
+      "reference": "layout-ui.md#bento-grid"
+    },
+    {
+      "slug": "progressive-disclosure",
+      "term": "Progressive Disclosure",
+      "category": "Layout & UI",
+      "sourceChinese": "渐进式披露",
+      "displayChinese": "渐进式披露",
+      "reference": "layout-ui.md#progressive-disclosure"
+    },
+    {
+      "slug": "combobox",
+      "term": "Combobox",
+      "category": "Layout & UI",
+      "sourceChinese": "可搜下拉框",
+      "displayChinese": "可搜下拉框",
+      "reference": "layout-ui.md#combobox"
+    },
+    {
+      "slug": "input-affix",
+      "term": "Input Affix",
+      "category": "Layout & UI",
+      "sourceChinese": "输入框前后缀",
+      "displayChinese": "输入框前后缀",
+      "reference": "layout-ui.md#input-affix"
+    },
+    {
+      "slug": "split-button",
+      "term": "Split Button",
+      "category": "Layout & UI",
+      "sourceChinese": "组合按钮",
+      "displayChinese": "组合按钮",
+      "reference": "layout-ui.md#split-button"
+    },
+    {
+      "slug": "breadcrumb",
+      "term": "Breadcrumb",
+      "category": "Layout & UI",
+      "sourceChinese": "面包屑导航",
+      "displayChinese": "面包屑导航",
+      "reference": "layout-ui.md#breadcrumb"
+    },
+    {
+      "slug": "step-indicator",
+      "term": "Step Indicator",
+      "category": "Layout & UI",
+      "sourceChinese": "步骤条",
+      "displayChinese": "步骤条",
+      "reference": "layout-ui.md#step-indicator"
+    },
+    {
+      "slug": "selection-card",
+      "term": "Selection Card",
+      "category": "Layout & UI",
+      "sourceChinese": "选项卡片",
+      "displayChinese": "选项卡片",
+      "reference": "layout-ui.md#selection-card"
+    },
+    {
+      "slug": "otp-input",
+      "term": "OTP Input",
+      "category": "Layout & UI",
+      "sourceChinese": "分格验证码",
+      "displayChinese": "分格验证码",
+      "reference": "layout-ui.md#otp-input"
+    },
+    {
+      "slug": "inline-edit",
+      "term": "Inline Edit",
+      "category": "Layout & UI",
+      "sourceChinese": "就地编辑",
+      "displayChinese": "就地编辑",
+      "reference": "layout-ui.md#inline-edit"
+    },
+    {
+      "slug": "secret-field",
+      "term": "Secret Field",
+      "category": "Layout & UI",
+      "sourceChinese": "密钥脱敏框",
+      "displayChinese": "密钥脱敏框",
+      "reference": "layout-ui.md#secret-field"
+    },
+    {
+      "slug": "prompt-composer",
+      "term": "Prompt Composer",
+      "category": "AI Patterns",
+      "sourceChinese": "AI 输入框",
+      "displayChinese": "AI 输入框",
+      "reference": "ai-patterns.md#prompt-composer"
+    },
+    {
+      "slug": "streaming-text",
+      "term": "Streaming Text",
+      "category": "AI Patterns",
+      "sourceChinese": "流式输出",
+      "displayChinese": "流式输出",
+      "reference": "ai-patterns.md#streaming-text"
+    },
+    {
+      "slug": "thinking-disclosure",
+      "term": "Thinking Disclosure",
+      "category": "AI Patterns",
+      "sourceChinese": "折叠思考过程",
+      "displayChinese": "可展开的处理进度",
+      "reference": "ai-patterns.md#thinking-disclosure"
+    },
+    {
+      "slug": "citation-pill",
+      "term": "Citation Pill",
+      "category": "AI Patterns",
+      "sourceChinese": "引用标注",
+      "displayChinese": "引用标注",
+      "reference": "ai-patterns.md#citation-pill"
+    },
+    {
+      "slug": "slash-command",
+      "term": "Slash Command",
+      "category": "AI Patterns",
+      "sourceChinese": "斜杠指令",
+      "displayChinese": "斜杠指令",
+      "reference": "ai-patterns.md#slash-command"
+    },
+    {
+      "slug": "diff-view",
+      "term": "Diff View",
+      "category": "AI Patterns",
+      "sourceChinese": "行内对比",
+      "displayChinese": "行内对比",
+      "reference": "ai-patterns.md#diff-view"
+    },
+    {
+      "slug": "undo-toast",
+      "term": "Undo Toast",
+      "category": "AI Patterns",
+      "sourceChinese": "可撤销提示",
+      "displayChinese": "可撤销提示",
+      "reference": "ai-patterns.md#undo-toast"
+    },
+    {
+      "slug": "suggested-prompts",
+      "term": "Suggested Prompts",
+      "category": "AI Patterns",
+      "sourceChinese": "推荐提问",
+      "displayChinese": "推荐提问",
+      "reference": "ai-patterns.md#suggested-prompts"
+    },
+    {
+      "slug": "tool-call-steps",
+      "term": "Tool Call Steps",
+      "category": "AI Patterns",
+      "sourceChinese": "工具调用步骤",
+      "displayChinese": "工具调用步骤",
+      "reference": "ai-patterns.md#tool-call-steps"
+    },
+    {
+      "slug": "context-chips",
+      "term": "Context Chips",
+      "category": "AI Patterns",
+      "sourceChinese": "上下文标签",
+      "displayChinese": "上下文标签",
+      "reference": "ai-patterns.md#context-chips"
+    },
+    {
+      "slug": "approval-gate",
+      "term": "Approval Gate",
+      "category": "AI Patterns",
+      "sourceChinese": "人工确认节点",
+      "displayChinese": "人工确认节点",
+      "reference": "ai-patterns.md#approval-gate"
+    },
+    {
+      "slug": "structured-output",
+      "term": "Structured Output",
+      "category": "AI Patterns",
+      "sourceChinese": "结构化输出",
+      "displayChinese": "结构化输出",
+      "reference": "ai-patterns.md#structured-output"
+    }
+  ]
+}

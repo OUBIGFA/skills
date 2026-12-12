@@ -72,6 +72,11 @@ class TestFormatParse(unittest.TestCase):
     def test_iplc_beats_isp(self):
         self.assertEqual(format_name(normalize(Badges(cc="TW", slot=3, iplc=True, isp=True))), "🇹🇼 台湾_3_IPLC")
 
+    def test_yt_round_trip_and_sparkle_exclusivity(self):
+        for name in ("🇯🇵 ❇️Key日本_1_YT", "🇺🇸 ❇️Free美国_2_USAI_NF_D+_YT", "🇭🇰 Mid香港_3_YT[⚡WARP]"):
+            self.assertEqual(format_name(parse_name(name)), name)
+        self.assertEqual(format_name(normalize(Badges(cc="JP", slot=1, sparkle=True, yt=True))), "🇯🇵 ✨️日本_1")
+
 
 class TestArrange(unittest.TestCase):
     def test_default_keeps_slots_and_fills_gaps(self):

@@ -416,6 +416,93 @@ class TestLandingFrontFallback(FlowHarness):
         self.run_both(check, speed=False)
 
 
+class TestLandingSpeedParallel(FlowHarness):
+    """链路容量足够时落地测速经不同前置多路并行；前置排名在直连服务检测全部完成后才进行。"""
+    NODES = FRONTED_NODES[:3] + [
+        FRONTED_NODES[3],
+        {"name": "🇺🇸 美国_2_Lnd", "type": "trojan", "server": "us2", "port": 443, "dialer-proxy": "🛡️ Front前置"},
+        {"name": "🇺🇸 美国_3_Lnd", "type": "trojan", "server": "us3", "port": 443, "dialer-proxy": "🛡️ Front前置"},
+    ]
+    FAST = {"verdict": "qualified", "stable_mbps": 18.0, "floor_mbps": 12.0}
+    SPEED_PLAN = {**FRONTED_SPEED, "us1": [FAST], "us2": [FAST], "us3": [FAST]}
+
+    def is_alive(self, server, front, attempt):
+        # 落地只能经 jp1 测活，服务检测都经 jp1 转发；测速可经任一前置
+        return server in ("jp1", "sg1", "hk1") or (server.startswith("us") and front == "jp1")
+
+    def fake_services(self, proxies, google_region, dims):
+        with self.lock:
+            self.events.append(("service", *self.owner(proxies["http"]), time.monotonic()))
+        # 落地服务检测较慢：排名前置时仍在进行，jp1 应被排除在测速轮换之外
+        time.sleep(0.3 if self.owner(proxies["http"])[1] is not None else 0.05)
+        return {}
+
+    def fake_measure(self, proxy_url, targets=None, **options):
+        server, front = self.owner(proxy_url)
+        started = time.monotonic()
+        if front is not None:
+            time.sleep(0.2)
+        measured = super().fake_measure(proxy_url, targets, **options)
+        with self.lock:
+            self.spans.append((server, front, started, time.monotonic(), options.get("rate_limit_mbps")))
+        return measured
+
+    def run_with_capacity(self, kernel, capacity):
+        from engine.speed import TrafficMonitor
+        self.spans = []
+        with patch.dict(EXIT_IP, {"us2": "1.0.0.8", "us3": "1.0.0.9"}), patch.dict(CC, {"us2": "US", "us3": "US"}), \
+                patch.object(TrafficMonitor, "available", new=property(lambda s: capacity is not None)), \
+                patch.object(TrafficMonitor, "capacity_mbps", lambda s, floor=0.0: capacity):
+            return self.run_flow(kernel)
+
+    def landing_spans(self):
+        return sorted((s for s in self.spans if s[1] is not None), key=lambda s: s[2])
+
+    def test_landing_speed_runs_two_lanes_through_different_fronts(self):
+        for kernel in ("mihomo", "sing-box"):
+            with self.subTest(kernel=kernel):
+                self.setUp()
+                code, report, _ = self.run_with_capacity(kernel, 54.5)
+                self.assertEqual(code, 0)
+                self.assertEqual(report["pipeline"]["landing_speed_workers"], 2)
+                spans = self.landing_spans()
+                self.assertEqual(len(spans), 3)
+                # 至少两次落地测速时间重叠，且重叠的两次经不同前置；单路上限为落地上限
+                overlaps = [(a, b) for i, a in enumerate(spans) for b in spans[i + 1:] if b[2] < a[3]]
+                self.assertTrue(overlaps, spans)
+                self.assertTrue(all(a[1] != b[1] for a, b in overlaps), overlaps)
+                # 落地服务检测仍经 jp1 时，测速首选前置在 sg1 / hk1 之间轮换，不占用 jp1
+                self.assertEqual({s[1] for s in spans}, {"sg1", "hk1"})
+                self.assertEqual({s[4] for s in spans}, {20.0})
+                # 直连测速仍按直连上限
+                self.assertEqual({s[4] for s in self.spans if s[1] is None}, {40.0})
+                landed = {r["orig_name"]: r for r in report["results"] if r["is_landing"]}
+                self.assertEqual(len(landed), 3)
+                self.assertTrue(all(r["speed_final"] for r in landed.values()))
+
+    def test_landing_speed_stays_serial_when_capacity_unknown(self):
+        for kernel in ("mihomo", "sing-box"):
+            with self.subTest(kernel=kernel):
+                self.setUp()
+                code, report, _ = self.run_with_capacity(kernel, None)
+                self.assertEqual(code, 0)
+                self.assertEqual(report["pipeline"]["landing_speed_workers"], 1)
+                spans = self.landing_spans()
+                for prev, nxt in zip(spans, spans[1:]):
+                    self.assertLessEqual(prev[3], nxt[2])
+
+    def test_landing_fronts_ranked_after_direct_services_finish(self):
+        code, report, _ = self.run_with_capacity("mihomo", 54.5)
+        self.assertEqual(code, 0)
+        direct_services = [e[3] for e in self.events if e[0] == "service" and e[2] is None and e[1] in ("jp1", "sg1", "hk1")]
+        self.assertEqual(len(direct_services), 3)
+        first_landing = self.landing_spans()[0][2]
+        self.assertLess(max(direct_services), first_landing)
+        timeline = report["timeline_seconds"]
+        self.assertLessEqual(timeline["direct_speed_done"], timeline["direct_service_done"])
+        self.assertIn("service_line_done", timeline)
+
+
 class TestFlowResilience(FlowHarness):
     """实跑发现的前置依赖与不完整结果不能假成功，两种内核使用同一验收。"""
     FAST = {"verdict": "qualified", "stable_mbps": 20.0, "floor_mbps": 15.0}

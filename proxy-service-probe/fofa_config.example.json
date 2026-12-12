@@ -9,7 +9,7 @@
   "email": "",
   "key": "",
   "quake_key": "your_360_quake_key_here",
-  "proxy": "http://127.0.0.1:3067",
+  "proxy": "auto",
   "page_size": 80,
   "timeout": 12,
   "max_nodes_per_subscription": 300,

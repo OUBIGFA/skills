@@ -10,8 +10,8 @@ from dataclasses import asdict
 from .egress import is_ip_region_inconsistent
 from .regions import FOCUS_FAST_DIRECT_REGIONS, FOCUS_HIGH_QUALITY_REGIONS, flag_emoji
 
-CHECKPOINT_VERSION = 4  # v4：测活结果改为分级结构，旧检查点不可复用
-CHECKPOINT_INTERVAL = 5.0
+CHECKPOINT_VERSION = 5  # v5：Hugging Face 增加完整文件下载与 Xet CAS 验证，旧检查点不可复用
+CHECKPOINT_INTERVAL = 30.0  # 每次全量重写 (数百节点约 10 MB)；中断最多重测 30 秒内完成的节点
 
 
 class Checkpoint:
@@ -190,10 +190,12 @@ def write_report(path, run, profile, results, eliminated, total, start_time):
         "test_dimensions": {"ip": True, **run.dims, "speed": args.speed_test},
         "pipeline": {"alive_workers": args.alive_workers, "service_workers": args.workers,
                      "speed_workers": args.speed_concurrency if args.speed_test else 0,
+                     "landing_speed_workers": run.landing_speed_workers if args.speed_test else 0,
                      "max_chain_fronts": run.max_chain_fronts, "chain_enabled": run.chain_enabled},
         "speed_test_enabled": args.speed_test,
         "speed_profile": {"profile": run.profile_name, "vantage": profile["vantage"], "targets": run.speed_targets,
-                          "concurrency": args.speed_concurrency, **run.speed_opts} if args.speed_test else None,
+                          "concurrency": args.speed_concurrency, **run.speed_opts,
+                          "landing_rate_limit_mbps": run.landing_speed_opts["rate_limit_mbps"]} if args.speed_test else None,
         "timeline_seconds": {**run.timeline, "total": round(time.time() - start_time, 1)},
         "total_candidates": total,
         "qualified_count": len(results),

@@ -9,7 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-from engine.liveness import Target, gate, gate_any, merge, pick_chain_fronts, rank_chain_fronts, sample
+from engine.liveness import (Target, gate, gate_any, merge, pick_chain_fronts, rank_chain_fronts, rotate_first_front,
+                             sample)
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -121,6 +122,16 @@ class FrontPickTest(unittest.TestCase):
                 self.row(3, "c", type="socks5"), self.row(4, "d", **{"dialer-proxy": "x"}), self.row(5, "e")]
         picked = rank_chain_fronts(rows, {"type": "trojan"})
         self.assertEqual([r["idx"] for r in picked], [2, 5, 0])
+
+    def test_rotate_first_front_spreads_among_preferred(self):
+        a, b, c = {"n": "a", "fast": True}, {"n": "b", "fast": False}, {"n": "c", "fast": True}
+        plan = [a, b, c]
+        fast = lambda f: f["fast"]
+        self.assertEqual([f["n"] for f in rotate_first_front(plan, 0, fast)], ["a", "b", "c"])
+        self.assertEqual([f["n"] for f in rotate_first_front(plan, 1, fast)], ["c", "a", "b"])
+        self.assertEqual([f["n"] for f in rotate_first_front(plan, 2, fast)], ["a", "b", "c"])
+        # 满足条件的不足 2 个时不轮换，备用前置一个不少
+        self.assertEqual(rotate_first_front(plan, 1, lambda f: f is b), plan)
 
     def test_udp_landing_prefers_udp_front(self):
         rows = [self.row(0, "a"), self.row(1, "b", udp=True)]

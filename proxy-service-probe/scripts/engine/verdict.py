@@ -5,7 +5,7 @@
 规则 (references/naming-and-sorting.md、references/testing-criteria.md):
 1. 实测优先：某一维度本轮测过就只用本轮证据；本轮没测该维度 (证据为 None) 时才继承原名标记。
 2. 🏠 / ♥️ / _ISP 只在 residential_tier 中计算一次，Key 资格直接读取其结果。
-3. ✨️ = AI 五项全通 + Groq + YouTube + 免盾通过 + WAF >= 85 且 >= 4 站 PASS + 丢包率 < Key 丢包门槛 + 非 WARP + 非送中。
+3. ✨️ = AI 五项全通 (含 Hugging Face 完整访问与内容下载) + Groq + YouTube + 免盾通过 + WAF >= 85 且 >= 4 站 PASS + 丢包率 < Key 丢包门槛 + 非 WARP + 非送中。
 4. ❇️ = AI 五项全通 + 出口稳定 + 非轮换池 + 非送中 + Sentinel 不是重度降智。
 5. Key：直连、非 🏠、协议可作前置、非 WARP、出口已验证、复核稳定、丢包 < 门槛、测速达标；不设配额。
 """
@@ -177,10 +177,12 @@ def decide(ev: Evidence, prior: Optional[Badges], opts: Options) -> Badges:
     google_cc = geo.get("google_cc") if geo else None
     google_us = google_cc == "US" if geo else p.goai
     media = ev.media if ev.media is not None else {"nf": p.nf, "dp": p.dp}
+    yt_ok = bool(ev.youtube) if ev.youtube is not None else bool(p.yt or p.sparkle)
     b = Badges(cc=ev.cc, city=p.city if p.cc == ev.cc else "", sparkle=sparkle, residential=residential,
                high_quality=hq, ai=ai, iplc=ev.iplc, isp=isp, landing=ev.path == "front",
                usai=ev.cc == "US" and ai, goai=ev.cc != "US" and ai and bool(google_us),
-               nf=bool(media.get("nf")), dp=bool(media.get("dp")), chromego=ev.chromego, warp=warp, poison=poison)
+               nf=bool(media.get("nf")), dp=bool(media.get("dp")), yt=yt_ok and not sparkle,
+               chromego=ev.chromego, warp=warp, poison=poison)
     return normalize(b)
 
 

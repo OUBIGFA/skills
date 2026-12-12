@@ -24,7 +24,7 @@ from engine.speed import TrafficMonitor, assess_contention, measure_with_retry
 from engine.speed import (default_criteria, measure_download_sustained, measure_node_speed,
                               measure_with_retry, apply_speed_result, speed_qualified, steady_stats,
                               steady_verdict)
-from engine.speed import PROFILES, apply_profile, detect_profile, validate_speed_options
+from engine.speed import PROFILES, apply_profile, detect_profile, landing_parallelism, validate_speed_options
 from engine import kernels as mihomo_runner
 
 CHUNK = 16 * 1024
@@ -265,6 +265,23 @@ class TestRunProfile(unittest.TestCase):
     def test_profile_caps_are_above_default_threshold(self):
         for name, settings in PROFILES.items():
             self.assertGreater(settings["rate_limit_mbps"], default_criteria()["min_stable_mbps"], name)
+            self.assertGreater(settings["landing_rate_limit_mbps"], default_criteria()["min_stable_mbps"], name)
+
+    def test_local_landing_lanes_do_not_exceed_direct_bandwidth(self):
+        local = PROFILES["local"]
+        self.assertLessEqual(local["landing_rate_limit_mbps"] * local["landing_concurrency"], local["rate_limit_mbps"])
+
+    def test_profile_fills_landing_settings(self):
+        args = self.args(profile="local", landing_rate_limit_mbps=None, landing_concurrency=None)
+        apply_profile(args)
+        self.assertEqual((args.landing_rate_limit_mbps, args.landing_concurrency), (20.0, 2))
+
+    def test_landing_parallelism_follows_measured_capacity(self):
+        self.assertEqual(landing_parallelism(54.5, 20.0, 2), 2)   # 上一轮实测 54.5 Mbps -> 2 路
+        self.assertEqual(landing_parallelism(40.0, 20.0, 2), 1)   # 40 × 0.8 = 32，只容得下 1 路
+        self.assertEqual(landing_parallelism(200.0, 20.0, 2), 2)  # 不超过上限
+        self.assertEqual(landing_parallelism(None, 20.0, 2), 1)   # 容量未知 -> 串行
+        self.assertEqual(landing_parallelism(0.0, 20.0, 2), 1)
 
     def test_invalid_speed_options_are_rejected(self):
         ok = dict(rate_limit_mbps=40.0, speed_concurrency=1)
@@ -274,6 +291,10 @@ class TestRunProfile(unittest.TestCase):
         self.assertIsNotNone(validate_speed_options(self.args(**{**ok, "rate_limit_mbps": 500})))
         self.assertIsNotNone(validate_speed_options(self.args(**{**ok, "speed_duration": 6.0})))
         self.assertIsNotNone(validate_speed_options(self.args(**{**ok, "drop_below_mbps": 20.0})))
+        self.assertIsNotNone(validate_speed_options(self.args(**{**ok, "landing_rate_limit_mbps": 8.0})))
+        self.assertIsNotNone(validate_speed_options(self.args(**{**ok, "landing_concurrency": 0})))
+        self.assertIsNone(validate_speed_options(self.args(**{**ok, "landing_rate_limit_mbps": 20.0,
+                                                              "landing_concurrency": 2})))
 
 
 class TestKernelLookup(unittest.TestCase):

@@ -1,20 +1,18 @@
-port: 7890
-socks-port: 7891
+mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
 ipv6: false
 unified-delay: true
 tcp-concurrent: true
-geodata-mode: true
-geox-url:
-  geoip: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat
-  geosite: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat
-  mmdb: https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb
-geo-auto-update: true
-geo-update-interval: 24
+keep-alive-idle: 15
+keep-alive-interval: 15
 # TLS 指纹使用节点自己的 client-fingerprint；新版 Mihomo 已移除全局指纹选项。
 find-process-mode: strict
+
+profile:
+  store-selected: true
+  store-fake-ip: true
 
 # 流量域名嗅探模块（从 TLS/HTTP 流量中提取域名，阻断纯 IP 访问造成的泄露）
 sniffer:
@@ -40,16 +38,26 @@ sniffer:
   - Mijia Cloud
   - dlg.io.mi.com
   - +.push.apple.com
+  skip-dst-address:
+  - 127.0.0.0/8
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 100.64.0.0/10
+  - 169.254.0.0/16
+  - 224.0.0.0/4
 
 # 权威防 DNS 泄露模块（基于 Fake-IP 虚拟映射、分流隔离与代理隧道内加密解析架构）
 dns:
   enable: true
-  listen: 0.0.0.0:1053
+  listen: 127.0.0.1:1053
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   fake-ip-filter-mode: blacklist
   fake-ip-filter:
+  - 'rule-set:connectivity-check'
+  - 'rule-set:private'
   - '*.lan'
   - '*.local'
   - '*.arpa'
@@ -69,16 +77,17 @@ dns:
   use-hosts: true
   use-system-hosts: false
   respect-rules: true
+  direct-nameserver-follow-policy: false
 
   # 基础引导 DNS（仅用于启动时解析加密 DNS 服务器本身的域名，必须为纯 IP 直连）
   default-nameserver:
   - 223.5.5.5
   - 119.29.29.29
 
-  # 代理节点域名专属解析器（仅用于获取落地节点服务器 IP，纯直连解析，杜绝死锁）
+  # 代理节点域名专属解析器（仅用于获取落地节点服务器 IP，纯加密直连解析，杜绝劫持与死锁）
   proxy-server-nameserver:
-  - 223.5.5.5
-  - 119.29.29.29
+  - https://doh.pub/dns-query
+  - https://dns.alidns.com/dns-query
 
   # 直连域名专属 DNS（当连接被判定为 DIRECT 时使用，保证国内访问获得最佳 CDN 延迟）
   direct-nameserver:
@@ -94,15 +103,186 @@ dns:
 
   # 精准策略分流（优先于 nameserver 生效）：国内域名与私有域走国内加密 DoH
   nameserver-policy:
-    geosite:private:
+    rule-set:private:
     - https://doh.pub/dns-query
     - https://dns.alidns.com/dns-query
-    geosite:cn:
+    rule-set:cn:
     - https://doh.pub/dns-query
     - https://dns.alidns.com/dns-query
 
 proxies: []
-proxy-groups: []
+
+# 策略组（基于 Mihomo 官方 include-all-proxies + filter / exclude-filter / exclude-type 动态筛选）
+proxy-groups:
+
+  # --- 核心入口与分流总开关 ---
+  - name: 🌏️ 节点选择
+    type: select
+    proxies:
+      - 🟢 最优节点
+      - ✨️ 综合全通
+      - 🚀 自动选择
+      - 🔄 手动切换
+      - 🔀 AI 服务
+      - ✅ 解锁 USAI
+      - 🎬 国际流媒体
+      - 🔒️ 落地节点
+      - DIRECT
+
+  - name: 🟢 最优节点
+    type: fallback
+    hidden: true
+    url: https://www.google.com/generate_204
+    expected-status: 204
+    interval: 180
+    max-failed-times: 3
+    lazy: false
+    proxies:
+      - ✅ 解锁 USAI
+      - ✨️ 综合全通
+      - ✅ 解锁 AI
+      - 🚀 自动选择
+
+  - name: 🚀 自动选择
+    type: url-test
+    hidden: false
+    url: https://cp.cloudflare.com/generate_204
+    expected-status: 204
+    interval: 300
+    tolerance: 50
+    max-failed-times: 3
+    lazy: true
+    include-all-proxies: true
+
+  - name: 🔄 手动切换
+    type: select
+    include-all-proxies: true
+
+  # --- ✨️ 综合全通标杆策略组 ---
+  - name: ✨️ 综合全通
+    type: url-test
+    hidden: false
+    url: https://www.google.com/generate_204
+    expected-status: 204
+    interval: 180
+    tolerance: 50
+    max-failed-times: 3
+    lazy: false
+    include-all-proxies: true
+    filter: '^(?=.*✨\uFE0F?).*$'
+
+  # --- AI 与 Google 生态专属策略组 ---
+  - name: 🔀 AI 服务
+    type: select
+    proxies:
+      - 🟢 最优节点
+      - ✨️ 综合全通
+      - ✅ 解锁 USAI
+      - ✅ 解锁 AI
+      - 🔄 手动切换
+
+  - name: ✅ 解锁 AI
+    type: url-test
+    hidden: true
+    url: https://www.google.com/generate_204
+    expected-status: 204
+    interval: 300
+    tolerance: 50
+    max-failed-times: 3
+    lazy: true
+    include-all-proxies: true
+    filter: '^(?=.*❇\uFE0F?).*$'
+
+  - name: ✅ 解锁 USAI
+    type: url-test
+    hidden: false
+    url: https://www.google.com/generate_204
+    expected-status: 204
+    interval: 180
+    tolerance: 50
+    max-failed-times: 3
+    lazy: false
+    include-all-proxies: true
+    filter: '^(?=.*❇\uFE0F?)(?=.*✨\uFE0F?)(?=.*🇺🇸).*$'
+
+  # --- 国际流媒体专属策略组 ---
+  - name: 🎬 国际流媒体
+    type: select
+    proxies:
+      - 🟢 最优节点
+      - 🎥 奈飞解锁
+      - ✨ 解锁Disney+
+      - 🔄 手动切换
+      - DIRECT
+    include-all-proxies: true
+    filter: '_(?:NF|D\+)(?:_|$|\[)'
+
+  - name: 🎥 奈飞解锁
+    type: url-test
+    hidden: true
+    url: https://www.netflix.com/title/81280792
+    expected-status: 200
+    interval: 300
+    tolerance: 100
+    max-failed-times: 3
+    lazy: true
+    include-all-proxies: true
+    filter: '_NF(?:_|$|\[)'
+
+  - name: ✨ 解锁Disney+
+    type: url-test
+    hidden: true
+    url: https://www.disneyplus.com
+    expected-status: 200/301/302
+    interval: 300
+    tolerance: 100
+    max-failed-times: 3
+    lazy: true
+    include-all-proxies: true
+    filter: '_D\+(?:_|$|\[)'
+
+  # --- 前置跳板管理组（仅包含 Key / Free 优质直连前置节点，排除落地、真家宽、WARP 及 http/socks 协议） ---
+  - name: 🛡️ Front前置
+    type: select
+    proxies:
+      - ⚡ Fast自动选择
+      - DIRECT
+    include-all-proxies: true
+    filter: '^(?=.*([kK][eE][yY]|[fF][rR][eE][eE])).*$'
+    exclude-filter: '(?i)_lnd|🏠|⚡WARP'
+    exclude-type: 'http|socks5'
+
+  - name: ⚡ Fast自动选择
+    type: url-test
+    hidden: true
+    url: https://cp.cloudflare.com/generate_204
+    expected-status: 204
+    interval: 180
+    tolerance: 50
+    max-failed-times: 3
+    lazy: false
+    include-all-proxies: true
+    filter: '^(?=.*([kK][eE][yY]|[fF][rR][eE][eE])).*$'
+    exclude-filter: '(?i)_lnd|🏠|⚡WARP'
+    exclude-type: 'http|socks5'
+
+  # --- 落地节点专属组 ---
+  - name: 🔒️ 落地节点
+    type: select
+    include-all-proxies: true
+    filter: '^(?!.*([kK][eE][yY]|[fF][rR][eE][eE]|[gG][oO](?![aA][iI])|[mM][iI][dD])).*$'
+
+  - name: ⛔️ 拦截广告
+    type: select
+    proxies:
+      - DIRECT
+      - REJECT
+
+  - name: ↪️ 漏网之鱼
+    type: select
+    proxies:
+      - 🌏️ 节点选择
+      - DIRECT
 
 rules:
 
@@ -123,6 +303,14 @@ rules:
 - PROCESS-NAME,bugreport.exe,🌏️ 节点选择
 - PROCESS-NAME,chromenativemessaginghost.exe,🌏️ 节点选择
 - PROCESS-NAME,crashpad_handler.exe,🌏️ 节点选择
+  # 其他代理进程
+  # 常见客户端进程 (域名嗅探不稳，按进程名直通)
+- PROCESS-NAME,Antigravity.exe,🔀 AI 服务
+- PROCESS-NAME,inno_updater.exe,🔀 AI 服务
+- PROCESS-NAME-WILDCARD,*Discord*,🌏️ 节点选择
+- PROCESS-NAME-WILDCARD,*Steam*,🌏️ 节点选择
+- PROCESS-NAME-WILDCARD,*EpicGames*,🌏️ 节点选择
+- PROCESS-NAME-WILDCARD,*WhatsApp*,🌏️ 节点选择
   # 国内直连进程
 - PROCESS-NAME,proxypal.exe,DIRECT
 
@@ -133,47 +321,45 @@ rules:
 - DOMAIN-SUFFIX,ipleak.org,🌏️ 节点选择
 - DOMAIN-SUFFIX,dnsleak.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,anyrouter.top,🌏️ 节点选择
-- DOMAIN-SUFFIX,Adobe,REJECT
   # - DOMAIN-SUFFIX,adobe.io,REJECT
   # - DOMAIN-SUFFIX,adobestats.io,REJECT
   # - DOMAIN,lcs-cops.adobe.io,DIRECT
 
-# Google 全生态服务 (无论是AI还是其他均走 🇺🇸 Google)
+# Google 全生态服务 (无论是AI还是其他均走 ✅ 解锁 USAI)
   # --- Google 核心业务、Gemini/AI、YouTube 与安卓生态 (内联直写) ---
-- DOMAIN-SUFFIX,google.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googleapis.com,🇺🇸 Google
-- DOMAIN-SUFFIX,gstatic.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googleusercontent.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googlevideo.com,🇺🇸 Google
-- DOMAIN-SUFFIX,google.com.hk,🇺🇸 Google
-- DOMAIN-SUFFIX,google.co.jp,🇺🇸 Google
-- DOMAIN-SUFFIX,googleadservices.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googletagmanager.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googlesyndication.com,🇺🇸 Google
-- DOMAIN-SUFFIX,google-analytics.com,🇺🇸 Google
-- DOMAIN-SUFFIX,googleplay.com,🇺🇸 Google
-- DOMAIN-SUFFIX,android.com,🇺🇸 Google
-- DOMAIN-SUFFIX,deepmind.google,🇺🇸 Google
-- DOMAIN-SUFFIX,deepmind.com,🇺🇸 Google
-- DOMAIN-SUFFIX,generativeai.google,🇺🇸 Google
-- DOMAIN-SUFFIX,notebooklm.google,🇺🇸 Google
-- DOMAIN-SUFFIX,ai.google.dev,🇺🇸 Google
-- DOMAIN-SUFFIX,youtube.com,🇺🇸 Google
-- DOMAIN-SUFFIX,youtu.be,🇺🇸 Google
-- DOMAIN-SUFFIX,ytimg.com,🇺🇸 Google
-- DOMAIN-SUFFIX,ggpht.com,🇺🇸 Google
-- DOMAIN-SUFFIX,1e100.net,🇺🇸 Google
-- DOMAIN-KEYWORD,google,🇺🇸 Google
-- DOMAIN-KEYWORD,youtube,🇺🇸 Google
-- DOMAIN-KEYWORD,gemini,🇺🇸 Google
-- DOMAIN-KEYWORD,generativelanguage,🇺🇸 Google
+- DOMAIN-SUFFIX,google.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googleapis.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,gstatic.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googleusercontent.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googlevideo.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,google.com.hk,✅ 解锁 USAI
+- DOMAIN-SUFFIX,google.co.jp,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googleadservices.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googletagmanager.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googlesyndication.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,google-analytics.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,googleplay.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,android.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,deepmind.google,✅ 解锁 USAI
+- DOMAIN-SUFFIX,deepmind.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,generativeai.google,✅ 解锁 USAI
+- DOMAIN-SUFFIX,notebooklm.google,✅ 解锁 USAI
+- DOMAIN-SUFFIX,ai.google.dev,✅ 解锁 USAI
+- DOMAIN-SUFFIX,youtube.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,youtu.be,✅ 解锁 USAI
+- DOMAIN-SUFFIX,ytimg.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,ggpht.com,✅ 解锁 USAI
+- DOMAIN-SUFFIX,1e100.net,✅ 解锁 USAI
+- DOMAIN-KEYWORD,google,✅ 解锁 USAI
+- DOMAIN-KEYWORD,youtube,✅ 解锁 USAI
+- DOMAIN-KEYWORD,gemini,✅ 解锁 USAI
+- DOMAIN-KEYWORD,generativelanguage,✅ 解锁 USAI
 
-  # --- Google 远端权威规则集与内核 GeoSite 分流 ---
-- RULE-SET,Gemini,🇺🇸 Google
-- RULE-SET,Google,🇺🇸 Google
-- RULE-SET,YouTube,🇺🇸 Google
-- GEOSITE,google,🇺🇸 Google
-- GEOSITE,youtube,🇺🇸 Google
+  # --- Google 远端规则集 (域名 + IP 段) ---
+- RULE-SET,Gemini,✅ 解锁 USAI
+- RULE-SET,Google,✅ 解锁 USAI
+- RULE-SET,YouTube,✅ 解锁 USAI
+- RULE-SET,googlecidr,✅ 解锁 USAI,no-resolve
 
 # 解锁其他 AI 服务 (走 🔀 AI 服务)
   # --- OpenAI / ChatGPT / Sora 系列 ---
@@ -231,13 +417,29 @@ rules:
 - DOMAIN-SUFFIX,cohere.ai,🔀 AI 服务
 - DOMAIN-SUFFIX,cohere.com,🔀 AI 服务
 
-  # --- 最新活跃远端规则集引用 (ACL4SSR + blackmatrix7 每日自动更新) ---
+  # --- Karing 自定义 AI 规则 ---
+  # --- 远端 AI 规则集 (MetaCubeX meta-rules-dat 每日构建，域名 + IP 段) ---
+- DOMAIN-SUFFIX,cerebras.ai,🔀 AI 服务
+- DOMAIN-SUFFIX,adobe.com,🔀 AI 服务
+- DOMAIN-SUFFIX,cloudns.ch,🔀 AI 服务
+- DOMAIN-SUFFIX,gitlab.com,🔀 AI 服务
+- DOMAIN-SUFFIX,qwant.com,🔀 AI 服务
+- DOMAIN-SUFFIX,deepseek.com,🔀 AI 服务
+- DOMAIN-SUFFIX,z.ai,🔀 AI 服务
+- DOMAIN-SUFFIX,coarena.ai,🔀 AI 服务
+- DOMAIN-SUFFIX,packet.ai,🔀 AI 服务
+- DOMAIN-SUFFIX,oneaiapikey.com,🔀 AI 服务
+- DOMAIN-KEYWORD,meta,🔀 AI 服务
+- DOMAIN-KEYWORD,antigravity,🔀 AI 服务
+- DOMAIN-KEYWORD,antigravity-unleash,🔀 AI 服务
+- DOMAIN-KEYWORD,yout,🔀 AI 服务
+- DOMAIN-KEYWORD,coarena,🔀 AI 服务
+- DOMAIN-KEYWORD,oneaiapikey,🔀 AI 服务
+
 - RULE-SET,AI,🔀 AI 服务
 - RULE-SET,OpenAI,🔀 AI 服务
 - RULE-SET,Claude,🔀 AI 服务
-
-  # --- Mihomo / Clash Meta 内核原生 AI 智能分类兜底 ---
-- GEOSITE,category-ai-chat-!cn,🔀 AI 服务
+- RULE-SET,aicidr,🔀 AI 服务,no-resolve
 
 # 国际流媒体
 - DOMAIN-SUFFIX,netflix.com,🎬 国际流媒体
@@ -254,18 +456,26 @@ rules:
 - RULE-SET,Netflix,🎬 国际流媒体
 - RULE-SET,DisneyPlus,🎬 国际流媒体
 - RULE-SET,Spotify,🎬 国际流媒体
-- RULE-SET,Amazon,🎬 国际流媒体
-- RULE-SET,Hulu,🎬 国际流媒体
+- RULE-SET,PrimeVideo,🎬 国际流媒体
 - RULE-SET,HBO,🎬 国际流媒体
+- RULE-SET,netflixcidr,🎬 国际流媒体,no-resolve
 
 # 服务类
 - RULE-SET,TikTok,🔀 AI 服务
 - RULE-SET,PayPal,🌏️ 节点选择
+- RULE-SET,Telegram,🌏️ 节点选择
+- RULE-SET,GitHub,🌏️ 节点选择
+- RULE-SET,Apple,🌏️ 节点选择
+- RULE-SET,Crypto,🌏️ 节点选择
 - RULE-SET,telegramcidr,🌏️ 节点选择,no-resolve
 - DOMAIN-SUFFIX,oaifree.com,DIRECT
 - DOMAIN-KEYWORD,oaifree,DIRECT
 
   # --- 用户自定义翻墙域名 ---
+- DOMAIN,note.com,🌏️ 节点选择
+- DOMAIN,www-ccv.adobe.io,🌏️ 节点选择
+- DOMAIN,p13n.adobe.io,🌏️ 节点选择
+- DOMAIN,special.dmm.co.jp,🌏️ 节点选择
 - DOMAIN-SUFFIX,filen.io,🌏️ 节点选择
 - DOMAIN-SUFFIX,xd.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,pokepay.cc,🌏️ 节点选择
@@ -277,7 +487,6 @@ rules:
 - DOMAIN-SUFFIX,kitty.sb,🌏️ 节点选择
 - DOMAIN-SUFFIX,appflowy.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,mojie.me,🌏️ 节点选择
-- DOMAIN-SUFFIX,cgfxw.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,cun.ai,🌏️ 节点选择
 - DOMAIN-SUFFIX,free-proxy.cz,🌏️ 节点选择
 - DOMAIN-SUFFIX,aireiter.com,🌏️ 节点选择
@@ -309,8 +518,63 @@ rules:
 - DOMAIN-SUFFIX,manhuagui.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,koofr.net,🌏️ 节点选择
 - DOMAIN-SUFFIX,tubly.download,🌏️ 节点选择
+- DOMAIN-SUFFIX,prompt.ql.app,🌏️ 节点选择
+- DOMAIN-SUFFIX,pro.hasura.io,🌏️ 节点选择
+- DOMAIN-SUFFIX,ql.app,🌏️ 节点选择
+- DOMAIN-SUFFIX,hasura.io,🌏️ 节点选择
+- DOMAIN-SUFFIX,code.run,🌏️ 节点选择
+- DOMAIN-SUFFIX,gofile.io,🌏️ 节点选择
+- DOMAIN-SUFFIX,l0veyou.com,🌏️ 节点选择
+- DOMAIN-SUFFIX,foxcode.rjj.cc,🌏️ 节点选择
+- DOMAIN-SUFFIX,on.design,🌏️ 节点选择
+- DOMAIN-KEYWORD,filen,🌏️ 节点选择
+- DOMAIN-KEYWORD,clawcloudrun,🌏️ 节点选择
+- DOMAIN-KEYWORD,sci-hub,🌏️ 节点选择
+- DOMAIN-KEYWORD,northflank,🌏️ 节点选择
+- DOMAIN-KEYWORD,tv.garden,🌏️ 节点选择
+- DOMAIN-KEYWORD,pokepay,🌏️ 节点选择
+- DOMAIN-KEYWORD,okx,🌏️ 节点选择
+- DOMAIN-KEYWORD,bitmart,🌏️ 节点选择
+- DOMAIN-KEYWORD,naizi,🌏️ 节点选择
+- DOMAIN-KEYWORD,search-sharp,🌏️ 节点选择
+- DOMAIN-KEYWORD,appflowy,🌏️ 节点选择
+- DOMAIN-KEYWORD,free-proxy,🌏️ 节点选择
+- DOMAIN-KEYWORD,gofile,🌏️ 节点选择
+- DOMAIN-KEYWORD,l0veyou,🌏️ 节点选择
+- DOMAIN-KEYWORD,foxcode,🌏️ 节点选择
+- DOMAIN-KEYWORD,dmm.co,🌏️ 节点选择
+- DOMAIN-KEYWORD,123av,🌏️ 节点选择
+- DOMAIN-KEYWORD,javfan,🌏️ 节点选择
+- DOMAIN-KEYWORD,hsex,🌏️ 节点选择
+- DOMAIN-KEYWORD,koofr,🌏️ 节点选择
+- DOMAIN-KEYWORD,91porna,🌏️ 节点选择
+- DOMAIN-KEYWORD,kanav,🌏️ 节点选择
+- DOMAIN-KEYWORD,teracloud,🌏️ 节点选择
+- DOMAIN-KEYWORD,b-cdn,🌏️ 节点选择
+- DOMAIN-KEYWORD,terabox,🌏️ 节点选择
+- DOMAIN-KEYWORD,teraboxhost,🌏️ 节点选择
+- DOMAIN-KEYWORD,TeraBoxUnite,🌏️ 节点选择
+- DOMAIN-KEYWORD,now61,🌏️ 节点选择
+- DOMAIN-KEYWORD,nephobox,🌏️ 节点选择
+- DOMAIN-KEYWORD,Anyrouter,🌏️ 节点选择
+- DOMAIN-KEYWORD,resourceboy,🌏️ 节点选择
+- DOMAIN-KEYWORD,texturing,🌏️ 节点选择
+- DOMAIN-KEYWORD,grabcube,🌏️ 节点选择
+- DOMAIN-KEYWORD,sketchuptextureclub,🌏️ 节点选择
+- DOMAIN-KEYWORD,3dscanstore,🌏️ 节点选择
+- DOMAIN-KEYWORD,polyhaven,🌏️ 节点选择
+- DOMAIN-KEYWORD,texturelog,🌏️ 节点选择
+- DOMAIN-KEYWORD,yelochick,🌏️ 节点选择
+- DOMAIN-KEYWORD,idcflare,🌏️ 节点选择
+- DOMAIN-KEYWORD,chatfreely,🌏️ 节点选择
+- DOMAIN-KEYWORD,yubbchat,🌏️ 节点选择
+- DOMAIN-KEYWORD,konel,🌏️ 节点选择
+- DOMAIN-KEYWORD,likegamex,🌏️ 节点选择
+- DOMAIN-KEYWORD,nekomeow,🌏️ 节点选择
 
   # --- 用户自定义国内直连域名 ---
+- DOMAIN,toolonline.net,DIRECT
+- DOMAIN,doi9.top,DIRECT
 - DOMAIN-SUFFIX,888188.me,DIRECT
 - DOMAIN-SUFFIX,xub.ai,DIRECT
 - DOMAIN-SUFFIX,5-turbo.auto,DIRECT
@@ -335,264 +599,290 @@ rules:
 - DOMAIN-SUFFIX,sharedchat.cc,DIRECT
 - DOMAIN-SUFFIX,linuxdo.org,DIRECT
 - DOMAIN-SUFFIX,hybgzs.com,DIRECT
+- DOMAIN-SUFFIX,cgfxw.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,muyuan.do,DIRECT
+- DOMAIN-SUFFIX,api666.zzzcoding.org,DIRECT
+- DOMAIN-SUFFIX,kyc-helper.org,DIRECT
+- DOMAIN-KEYWORD,cgfxw,🌏️ 节点选择
+- DOMAIN-KEYWORD,c4dsky,DIRECT
+- DOMAIN-KEYWORD,c4dco,DIRECT
+- DOMAIN-KEYWORD,hybgzs,DIRECT
+- DOMAIN-KEYWORD,muyuan,DIRECT
+- DOMAIN-KEYWORD,zzzcoding,DIRECT
+- DOMAIN-KEYWORD,api666,DIRECT
+- DOMAIN-KEYWORD,modown,DIRECT
+- DOMAIN-KEYWORD,foxirj,DIRECT
+- DOMAIN-KEYWORD,sitapix,DIRECT
+
+# 屏蔽广告（置于顶级域名规则之前，防止 .io / .org 绕过广告拦截）
+- DOMAIN-SUFFIX,mcdn.bilivideo.cn,REJECT
+- DOMAIN-SUFFIX,mcdn.bilivideo.com,REJECT
+- DOMAIN-SUFFIX,szbdyd.com,REJECT
+- DOMAIN-SUFFIX,mountaintoys.cn,REJECT
+- DOMAIN-WILDCARD,*pcdn*.biliapi.net,REJECT
+- DOMAIN-REGEX,.*pcdn.*\.biliapi\.net,REJECT
+- RULE-SET,AdBlock,⛔️ 拦截广告
 
   # --- 顶级域名分流规则 (置于特定规则之后，避免误伤) ---
 - DOMAIN-SUFFIX,io,DIRECT
 - DOMAIN-SUFFIX,org,🌏️ 节点选择
 
-# 屏蔽广告
-- DOMAIN-WILDCARD,*pcdn*.biliapi.net,REJECT
-- DOMAIN-SUFFIX,mcdn.bilivideo.cn,REJECT
-- DOMAIN-SUFFIX,mcdn.bilivideo.com,REJECT
-- DOMAIN-SUFFIX,szbdyd.com,REJECT
-- DOMAIN-SUFFIX,mountaintoys.cn,REJECT
-- RULE-SET,AdBlock,⛔️ 拦截广告
-- RULE-SET,reject,⛔️ 拦截广告
-- RULE-SET,BanAD,⛔️ 拦截广告
-- RULE-SET,BanProgramAD,⛔️ 拦截广告
-- RULE-SET,BanEasyList,⛔️ 拦截广告
-
 # 补丁规则
 - RULE-SET,gfw,🌏️ 节点选择
-- RULE-SET,proxy,🌏️ 节点选择
-- RULE-SET,tld-not-cn,🌏️ 节点选择
-- RULE-SET,ProxyGFWlist,🌏️ 节点选择
-- RULE-SET,ProxyClient,🌏️ 节点选择
-- RULE-SET,ChinaDomain,DIRECT,no-resolve
-- RULE-SET,ChinaCompanyIp,DIRECT,no-resolve
+- RULE-SET,private,DIRECT
+- RULE-SET,privatecidr,DIRECT,no-resolve
+- RULE-SET,cn,DIRECT
 - RULE-SET,cncidr,DIRECT,no-resolve
-- RULE-SET,China,DIRECT,no-resolve
-- GEOIP,lan,DIRECT,no-resolve
 
 # 默认规则
-- GEOIP,CN,DIRECT,no-resolve
-- GEOSITE,geolocation-cn,DIRECT
-- GEOSITE,geolocation-!cn,🌏️ 节点选择
+- RULE-SET,noncn,🌏️ 节点选择
 - MATCH,↪️ 漏网之鱼
 
 rule-providers:
 
+# 来源: MetaCubeX/meta-rules-dat (v2fly 域名库与 GeoIP 每日构建)；sing-box / Karing 使用 @sing 分支的同名 .srs
 # Google 类
   Google:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./ruleset/Google.yaml
-    url: https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Google/Google.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/google.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/google.mrs
     interval: 86400
   YouTube:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./ruleset/YouTube.yaml
-    url: https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/YouTube/YouTube.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/youtube.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/youtube.mrs
+    interval: 86400
+  googlecidr:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-google.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/google.mrs
     interval: 86400
 
 # AI 类
   AI:
     type: http
-    behavior: classical
-    path: ./ruleset/AI.yaml
-    url: https://cdn.jsdelivr.net/gh/ACL4SSR/ACL4SSR@master/Clash/Ruleset/AI.list
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/category-ai-!cn.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ai-!cn.mrs
     interval: 86400
   OpenAI:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./ruleset/OpenAI.yaml
-    url: https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/OpenAI/OpenAI.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/openai.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/openai.mrs
     interval: 86400
   Gemini:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./ruleset/Gemini.yaml
-    url: https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Gemini/Gemini.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/google-gemini.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/google-gemini.mrs
     interval: 86400
   Claude:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./ruleset/Claude.yaml
-    url: https://cdn.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Clash/Claude/Claude.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/anthropic.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/anthropic.mrs
+    interval: 86400
+  aicidr:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-ai.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/ai.mrs
     interval: 86400
 
-# 广告类
+# Apple / 加密货币类
+  Apple:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/apple.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/apple.mrs
+    interval: 86400
+  Crypto:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/category-cryptocurrency.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-cryptocurrency.mrs
+    interval: 86400
+
+# 广告类 (217heidai/adblockfilters: 合并 AdGuard / EasyList / EasyPrivacy / OISD / HaGeZi / AWAvenue 等，每 8 小时更新)
   AdBlock:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/AdBlock.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/AdBlock.yaml
-    interval: 86400
-  BanAD:
-    type: http
     behavior: domain
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list
-    path: ./ruleset/BanAD.yaml
-    interval: 86400
-  BanProgramAD:
-    type: http
-    behavior: domain
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list
-    path: ./ruleset/BanProgramAD.yaml
-    interval: 86400
-  BanEasyList:
-    type: http
-    behavior: domain
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanEasyList.list
-    path: ./ruleset/BanEasyList.yaml
-    interval: 86400
-  reject:
-    type: http
-    behavior: domain
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/reject.txt
-    path: ./ruleset/reject.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/adblockmihomo.mrs
+    url: https://fastly.jsdelivr.net/gh/217heidai/adblockfilters@dist/adblockmihomo.mrs
     interval: 86400
 
 # 补丁类
   gfw:
     type: http
     behavior: domain
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/gfw.txt
-    path: ./ruleset/gfw.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/gfw.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs
     interval: 86400
-  proxy:
+  private:
     type: http
     behavior: domain
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/proxy.txt
-    path: ./ruleset/proxy.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/private.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs
     interval: 86400
-  tld-not-cn:
+  privatecidr:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-private.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/private.mrs
+    interval: 86400
+  cn:
     type: http
     behavior: domain
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/tld-not-cn.txt
-    path: ./ruleset/tld-not-cn.yaml
-    interval: 86400
-  ProxyGFWlist:
-    type: http
-    behavior: domain
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyGFWlist.list
-    path: ./ruleset/BanEasyList.yaml
-    interval: 86400
-  ProxyClient:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/ProxyClient.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/ProxyClient.yaml
-  ChinaDomain:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/ChinaDomain.yaml
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list
-    interval: 86400
-  ChinaCompanyIp:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/ChinaCompanyIp.yaml
-    url: https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaCompanyIp.list
-    interval: 86400
-  China:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/China.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/China.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/cn.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs
     interval: 86400
   cncidr:
     type: http
     behavior: ipcidr
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/cncidr.txt
-    path: ./ruleset/cncidr.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-cn.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs
+    interval: 86400
+  noncn:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geolocation-!cn.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/geolocation-!cn.mrs
+    interval: 86400
+  connectivity-check:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/connectivity-check.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/connectivity-check.mrs
     interval: 86400
 
 # 服务类
+  Telegram:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/telegram.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/telegram.mrs
+    interval: 86400
   telegramcidr:
     type: http
     behavior: ipcidr
-    url: https://cdn.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/telegramcidr.txt
-    path: ./ruleset/telegramcidr.yaml
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-telegram.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/telegram.mrs
+    interval: 86400
+  GitHub:
+    type: http
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/github.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/github.mrs
     interval: 86400
   PayPal:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/PayPal.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/PayPal.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/paypal.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/paypal.mrs
     interval: 86400
   TikTok:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/TikTok.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/TikTok.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/tiktok.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/tiktok.mrs
     interval: 86400
-  IDM:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/IDM.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/IDM.yaml
 
-# 流媒体
-  Amazon:
+# 流媒体 (DisneyPlus 已含 Hulu，HBO 已含 Max)
+  PrimeVideo:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Amazon.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/Amazon.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/primevideo.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/primevideo.mrs
     interval: 86400
   Netflix:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Netflix.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/Netflix.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/netflix.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/netflix.mrs
+    interval: 86400
+  netflixcidr:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/geoip-netflix.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/netflix.mrs
     interval: 86400
   Spotify:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Spotify.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/Spotify.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/spotify.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/spotify.mrs
     interval: 86400
   DisneyPlus:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/DisneyPlus.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/DisneyPlus.yaml
-  Hulu:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Hulu.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/Hulu.yaml
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/disney.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/disney.mrs
+    interval: 86400
   HBO:
     type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/HBO.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/HBO.yaml
-
-# 游戏类
-  Steam:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Steam.yaml
-    url: https://cdn.jsdelivr.net/gh/zuluion/Clash-Template-Config@master/Filter/Steam.yaml
-    interval: 86400
-
-# Adobe
-  Adobe:
-    type: http
-    behavior: classical
-    format: yaml
-    path: ./rules/Adobe.yaml
-    url: https://quantil.jsdelivr.net/gh/ignaciocastro/a-dove-is-dumb@latest/127.txt
+    behavior: domain
+    format: mrs
+    proxy: DIRECT
+    path: ./ruleset/hbo.mrs
+    url: https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/hbo.mrs
     interval: 86400

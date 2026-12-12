@@ -82,12 +82,12 @@ GitHub Gist 与空间测绘引擎（FoFa / 360 Quake）在 `proxy-service-probe`
   "max_age_hours": 48,
   "default_targets": 20,
   "max_nodes_per_subscription": 300,
-  "proxy": "http://127.0.0.1:3067",
+  "proxy": "auto",
   "timeout": 12,
   "default_query": "residential"
 }
 ```
-*注：若 `proxy` 为空，系统自动尝试复用 `fofa_config.json` 中的代理地址；支持环境变量 `GIST_PROXY`、`GIST_MAX_AGE_HOURS`、`GIST_DEFAULT_TARGETS` 进行运行时覆盖。*
+*注：`proxy` 默认 `"auto"`（按环境变量 → 系统代理 → 常见本地代理端口自动适配，无代理时自动回退直连/系统路由）；也可设为 `"direct"` 强制直连，或显式填写代理地址（若该本地端口未监听同样自动回退）。若未配置且 `fofa_config.json` 中有显式代理则会复用；支持环境变量 `GIST_PROXY`、`GIST_MAX_AGE_HOURS`、`GIST_DEFAULT_TARGETS` 进行运行时覆盖。*
 
 ---
 

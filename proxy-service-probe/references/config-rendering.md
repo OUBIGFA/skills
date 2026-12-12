@@ -12,26 +12,26 @@
 flowchart TD
     Inbound["用户流量入口"] --> NodeSelect["🌏️ 节点选择 (总开关)"]
     
+    NodeSelect --> BestFallback["🟢 最优节点 (hidden fallback)"]
     NodeSelect --> Sparkle["✨️ 综合全通 (AI+YT+免盾 顶尖优选)"]
     NodeSelect --> AutoSelect["🚀 自动选择 (全量延迟选优)"]
     NodeSelect --> ManualSelect["🔄 手动切换 (全量节点列表)"]
     NodeSelect --> AIService["🔀 AI 服务"]
-    NodeSelect --> Google["🇺🇸 Google"]
-    NodeSelect --> Streaming["🎬 国际流媒体"]
+    NodeSelect --> USAI["✅ 解锁 USAI (Google/YouTube/Gemini/美国AI)"]
+    NodeSelect --> Streaming["🎬 国际流媒体 (含分流子组 + _NF/_D+ 节点)"]
     NodeSelect --> LandingGroup["🔒️ 落地节点"]
     NodeSelect --> Direct["DIRECT"]
 
-    AIService --> Sparkle
-    AIService --> Google
-    AIService --> USAI["✅ 解锁USAI (url-test)"]
-    AIService --> AIUnlock["✅ 解锁 AI (url-test)"]
-    AIService --> ManualSelect
+    BestFallback --> USAI
+    BestFallback --> Sparkle
+    BestFallback --> AIUnlock["✅ 解锁 AI (url-test)"]
+    BestFallback --> AutoSelect
 
-    Google --> USAI
-    Google --> AIUnlock
-    Google --> USNodes["🇺🇸 美国节点"]
-    Google --> AutoSelect
-    Google --> ManualSelect
+    AIService --> BestFallback
+    AIService --> Sparkle
+    AIService --> USAI
+    AIService --> AIUnlock
+    AIService --> ManualSelect
 
     Streaming --> NFUnlock["🎥 奈飞解锁 (url-test)"]
     Streaming --> DPUnlock["✨ 解锁Disney+ (url-test)"]
@@ -39,9 +39,9 @@ flowchart TD
     Streaming --> Direct
 
     LandingNodes["落地节点群 (需前置的 _Lnd / 需前置的 _USAI)"] -.->|dialer-proxy 链式前置| FrontGroup["🛡️ Front前置"]
-    FrontGroup --> Direct["DIRECT (默认首选项)"]
-    FrontGroup --> FastSelect["⚡ Fast自动选择 (仅优选 Key 节点)"]
-    FrontGroup --> KeyNodes["Key 优质前置跳板列表"]
+    FrontGroup --> FastSelect["⚡ Fast自动选择 (首选, 仅优选 Key/Free)"]
+    FrontGroup --> Direct["DIRECT (备用直连)"]
+    FrontGroup --> KeyNodes["Key / Free 优质前置跳板列表"]
 ```
 
 ---
@@ -50,19 +50,22 @@ flowchart TD
 
 1. **`🛡️ Front前置` 与 `⚡ Fast自动选择`**：
    - 专为落地节点提供第一跳（Jump Host）中转能力。
-   - **`🛡️ Front前置`**：成员固定为 `["DIRECT", "⚡ Fast自动选择"] + [所有 Key / Free 节点]`（首项为 `DIRECT` 作为默认选项，默认不启用链式前置代理；仅带 USAI 后缀的美国节点 Key 前缀以 Free 替换，继承 Key 的入组资格，其余美国 Key 节点继续使用 Key 前缀）。
-   - **`⚡ Fast自动选择`**：`url-test` 自动测优，优先通过测速与协议准入的 Key / Free 节点；无 Key 时使用下述备用池。
+   - **`🛡️ Front前置`**：首选项固定为 `⚡ Fast自动选择`（自动测优），其次 `DIRECT`；使用 `include-all-proxies: true` 配合 `filter: '^(?=.*([kK][eE][yY]|[fF][rR][eE][eE])).*$'`、`exclude-filter: '(?i)_lnd|🏠|⚡WARP'`、`exclude-type: 'http|socks5'` 仅纳入合格直连 Key / Free 前置节点。
+   - **`⚡ Fast自动选择`**：`url-test` 自动测优，筛选条件与 `🛡️ Front前置` 一致，仅在 Key / Free 优质前置节点间测速选优。
    - **绝不允许落地节点充当跳板**：任何标记为 `_Lnd`、需前置的 `_USAI` / `_GOAI` 或带有 `dialer-proxy` 的真实落地节点严禁进入前置组（直连 USAI / GOAI 节点不属于此类）。
-   - 未评出 Key 但 `probe_services.py` 选出了备用前置（测速未被淘汰的可前置节点，即实际用于验证落地节点的前置）时，`⚡ Fast自动选择` 与 `🛡️ Front前置` 使用备用前置；再无则退守为可用直连节点或 `DIRECT`。
-2. **`✅ 解锁 AI` 与 `✅ 解锁USAI`**：
-   - `✅ 解锁 AI`：由所有带 `❇️`（AI五平台全通）的节点组成，执行低延迟自动选优。
-   - `✅ 解锁USAI`：由最终归属美国（`US`）且带 `_USAI`（AI 全通）的节点组成；最终归属非美国但谷歌判定为美国的节点授予 `_GOAI` 后缀，不进入该组。
+   - 未评出 Key 但 `probe_services.py` 选出了备用前置（测速未被淘汰的可前置节点，即实际用于验证落地节点的前置）时，`resolve_proxy_groups` 会仅把 `🛡️ Front前置` 与 `⚡ Fast自动选择` 实体化为备用前置池；再无则退守为可用直连节点或 `DIRECT`。
+2. **`🟢 最优节点`、`✨️ 综合全通`、`✅ 解锁 AI` 与 `✅ 解锁 USAI`**：
+   - `🟢 最优节点`：隐藏的 `fallback` 故障转移组，按 `✅ 解锁 USAI` → `✨️ 综合全通` → `✅ 解锁 AI` → `🚀 自动选择` 顺序自动顺延切换与恢复，作为 `🌏️ 节点选择` 与 `🔀 AI 服务` 的首选默认项。
+   - `✨️ 综合全通`：通过 `filter: '^(?=.*✨\uFE0F?).*$'` 仅纳入带 `✨️` 综合全通徽章的节点。
+   - `✅ 解锁 AI`：通过 `filter: '^(?=.*❇\uFE0F?).*$'` 纳入所有带 `❇️`（AI 五平台全通）的节点，执行低延迟自动选优。
+   - `✅ 解锁 USAI`：通过 `filter: '^(?=.*❇\uFE0F?)(?=.*✨\uFE0F?)(?=.*🇺🇸).*$'` 仅纳入同时具备 `❇️`、`✨️` 与 `🇺🇸` 的顶尖美国节点。
    - 若无可达节点，自动回落至 `🚀 自动选择`。
 3. **`🎬 国际流媒体`（奈飞与迪士尼）**：
-   - `🎥 奈飞解锁`：由带 `_NF` 的节点组成，针对 `https://www.netflix.com/title/81280792` 自动测优。
-   - `✨ 解锁Disney+`：由带 `_D+` 的节点组成，针对 `https://www.disneyplus.com` 自动测优。
+   - `🎬 国际流媒体`：首选 `🟢 最优节点`，并包含 `🎥 奈飞解锁`、`✨ 解锁Disney+`、`🔄 手动切换`、`DIRECT`，同时通过 `filter: '_(?:NF|D\+)(?:_|$|\[)'` 列出所有支持奈飞或迪士尼解锁的节点，支持选组或直接点选单节点。
+   - `🎥 奈飞解锁`：通过 `filter: '_NF(?:_|$|\[)'` 纳入带 `_NF` 的节点，针对 `https://www.netflix.com/title/81280792` 自动测优。
+   - `✨ 解锁Disney+`：通过 `filter: '_D\+(?:_|$|\[)'` 纳入带 `_D+` 的节点，针对 `https://www.disneyplus.com` 自动测优。
 4. **`🔒️ 落地节点`**：
-   - 汇总所有标记为落地（`_is_landing`、`_Lnd`、`_USAI`、`_GOAI` 或带有 `dialer-proxy`）的节点，以及所有家宽节点（带 🏠 或 `_ISP` 后缀）。
+   - 通过 `filter: '^(?!.*([kK][eE][yY]|[fF][rR][eE][eE]|[gG][oO](?![aA][iI])|[mM][iI][dD])).*$'` 纳入非 `Key` / `Free` / `Go`(非 `GOAI`) / `Mid` 的节点。
    - 只有链式落地注入 `dialer-proxy`；直连的 USAI / GOAI 与直连家宽节点进组但不注入。
 
 ---
@@ -98,24 +101,34 @@ rules:
   - RULE-SET,Netflix,🎬 国际流媒体
   - RULE-SET,DisneyPlus,🎬 国际流媒体
   - RULE-SET,Spotify,🎬 国际流媒体
-  - RULE-SET,Amazon,🎬 国际流媒体
-  - RULE-SET,Hulu,🎬 国际流媒体
+  - RULE-SET,PrimeVideo,🎬 国际流媒体
   - RULE-SET,HBO,🎬 国际流媒体
 ```
+
+Hulu 已包含在 `DisneyPlus`（v2fly `disney` 引入 `hulu`）中，Max 已包含在 `HBO` 中，不再单独设规则集。
+
+### 远端规则集来源
+
+- 分流统一使用 `RULE-SET`，不再混用内核 `GEOSITE` / `GEOIP`；DNS 的 `fake-ip-filter`、`nameserver-policy` 也用 `rule-set:` 引用同一批规则集。
+- 域名与 IP 规则集来自 MetaCubeX/meta-rules-dat（https://github.com/MetaCubeX/meta-rules-dat），每日由 v2fly/domain-list-community 与 GeoIP 数据构建；mihomo 用 `@meta` 分支 `.mrs`，sing-box 用 `@sing` 分支的同名 `.srs`，标签沿用 `rule-providers` 名称。
+- 广告规则集来自 217heidai/adblockfilters（https://github.com/217heidai/adblockfilters）`dist` 分支，合并 AdGuard、EasyList、EasyPrivacy、OISD、HaGeZi、AWAvenue 等，每 8 小时更新；mihomo 用 `adblockmihomo.mrs`，sing-box 用 `adblocksingbox.srs`。
+- CDN 使用 jsDelivr 正式线路 `fastly.jsdelivr.net`，不用不保证可用的 `testingcf` 测试线路。
+- 新增规则集时须有同源 `.srs`（见 `engine/render.py` 的 `SINGBOX_URL_REWRITES`），否则 sing-box 导出会跳过该分流并打印提示。
+- 不使用 ACL4SSR 与 blackmatrix7/ios_rule_script：后者已归档，前者多数分类列表一两年未更新。Karing 路由组里的 `geosite:`/`geoip:` 与母版同源同名；`acl:` 列表按用途对应到母版规则集（如 `acl:BanAD` → `AdBlock`、`acl:ChinaDomain` → `cn`、`acl:ProxyGFWlist` → `gfw`）。
 
 ---
 
 ## 5. 母版维护与原文渲染
 
-- **母版位置**：技能母版 `templates/template.yaml`（格式与 `freenode/template.yaml` 对齐），用户可直接手动修改；`--template` 可临时指定其它母版。
-- **原文渲染**：导出时只把母版中的 `proxies` / `proxy-groups` 两段替换为生成内容，其余段落的注释、空行、缩进与顺序逐字保留。这两段在母版中可写成 `proxies: []`（行尾可带注释）、残留旧节点或整段删除（删除时插到 `rules:` 之前）；母版中手写的策略组会被脚本生成的 17 个标准策略组覆盖。
+- **母版位置**：技能母版 `templates/template.yaml`（基于 Mihomo 官方最新 `include-all-proxies` + `filter` / `exclude-filter` / `exclude-type` 动态策略组与 `.mrs` 二进制规则集写法），用户可直接手动修改；`--template` 可临时指定其它母版。
+- **原文渲染**：导出时只替换母版中的 `proxies`（以及无 Key 需实体化回落池或传统静态母版时的 `proxy-groups`），其余段落的注释、空行、缩进与顺序逐字保留。动态母版在保留动态 `proxy-groups` 时，其 `proxy-groups` 原文与注释也逐字保留；传统静态母版中 `proxy-groups: []` 会被脚本生成的 16 个标准策略组覆盖。
 - **手动改母版的约定**：自定义规则按现有写法一行一条 `- 类型,内容,策略`，指向脚本生成的策略组、`DIRECT`/`REJECT` 等内置策略；`RULE-SET` 引用的名称须在 `rule-providers` 中定义。兼容 UTF-8 BOM 与 CRLF。
 - **测试前校验**：`probe_services.py`（指定 `--output` 时）与 `probe_singbox.py` 在测试开始前先解析母版，YAML 语法错误报出行列号，规则指向不存在的策略组、缺少策略或引用未定义规则集时列出全部问题并退出，不会等整轮测试结束才失败。导出时再按实际节点与策略组复查一次。
 - **一致性保证**：原文渲染结果必须解析回与目标配置完全一致；母版写法无法逐行保留时（如 `rules` 写成单行流式列表）改为整体输出并打印提示，不静默丢失格式。多个策略组共用节点列表时逐组展开，不输出 `&id001` 锚点。
 
 ## 6. 语法校验与导出验证
 
-输出文件采用 UTF-8 编码无 BOM，导出后可通过以下命令进行语法和配置验证（首次运行需 GeoSite/GeoIP 数据，可从本机客户端数据目录复制到 `-d` 目录）：
+输出文件采用 UTF-8 编码无 BOM，导出后可通过以下命令进行语法和配置验证（母版分流全部走远端规则集，不依赖 GeoSite/GeoIP 数据库，`-d` 用任意空目录即可）：
 ```bash
 mihomo -t -d <数据目录> -f <导出的配置.yaml>
 ```

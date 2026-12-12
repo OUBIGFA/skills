@@ -23,6 +23,7 @@ import urllib3
 urllib3.disable_warnings()
 
 from core.fofa import deduplicate_and_sort_proxies
+from core.local_proxy import resolve_local_proxy
 from core.parsers import load_proxies
 from core.sub_filter import check_subscription_non_long_term, filter_subscription_batch
 
@@ -206,19 +207,33 @@ def is_within_max_age(datetime_str: str, max_age_hours: float, now_utc: Optional
 
 def _make_http_request(url: str, headers: Optional[Dict[str, str]] = None,
                        proxy_url: Optional[str] = None, timeout: int = 12) -> Optional[requests.Response]:
-    """带有代理与安全重试的通用 HTTP GET 请求封装。"""
-    proxies = {}
-    if proxy_url:
-        proxies = {"http": proxy_url, "https": proxy_url}
+    """带有动态代理探测与直连自动降级的通用 HTTP GET 请求封装。"""
+    req_headers = headers or {"User-Agent": BROWSER_UA}
+    effective_proxy = resolve_local_proxy(proxy_url)
+    if effective_proxy:
+        proxies = {"http": effective_proxy, "https": effective_proxy}
+        try:
+            resp = requests.get(
+                url,
+                headers=req_headers,
+                proxies=proxies,
+                timeout=timeout,
+                verify=False,
+            )
+            return resp
+        except Exception:
+            pass
+
+    # 无可用代理或代理请求异常时回退直连（禁用环境隐式代理以走系统路由/TUN）
     try:
-        resp = requests.get(
+        session = requests.Session()
+        session.trust_env = False
+        return session.get(
             url,
-            headers=headers or {"User-Agent": BROWSER_UA},
-            proxies=proxies,
+            headers=req_headers,
             timeout=timeout,
-            verify=False
+            verify=False,
         )
-        return resp
     except Exception:
         return None
 
@@ -369,12 +384,18 @@ def search_gist_targets(query: Any, config: Optional[Dict[str, Any]] = None,
     默认抓取 20 条最新有效的目标（可通过 max_targets 调整）。
     返回: (目标 Gist 卡片列表, 检索统计信息)
     """
+    cfg = config or load_gist_config()
+    effective_proxy = resolve_local_proxy(cfg.get("proxy"))
+    if effective_proxy:
+        print(f"      [Gist] 使用本机代理端点: {effective_proxy}")
+    else:
+        print("      [Gist] 使用直连/系统路由 (未检测到可用本地代理端口)")
+
     if isinstance(query, (list, tuple)):
         all_cards: List[Dict[str, Any]] = []
         seen_ids = set()
         total_pages = 0
         total_found = 0
-        cfg = config or load_gist_config()
         target_limit = max_targets if max_targets is not None else int(cfg.get("default_targets") or DEFAULT_TARGETS)
 
         for sub_q in query:

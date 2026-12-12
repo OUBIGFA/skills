@@ -12,6 +12,14 @@ from typing import Dict, List, Optional, Any
 import requests
 import urllib3
 
+try:
+    from core.local_proxy import resolve_local_proxy
+except ImportError:
+    try:
+        from .local_proxy import resolve_local_proxy
+    except ImportError:
+        from scripts.core.local_proxy import resolve_local_proxy
+
 urllib3.disable_warnings()
 
 QUAKE_API_URL = "https://quake.360.net/api/v3/search/quake_service"
@@ -51,8 +59,9 @@ def resolve_quake_query(query_or_preset: Optional[str], default_query: Optional[
 
 def _post_quake_request(url: str, headers: Dict[str, str], payload: Dict[str, Any],
                         proxy_url: Optional[str] = None, timeout: int = 15) -> Optional[requests.Response]:
-    """发送 HTTP POST 请求到 Quake API，支持本地代理与直连双通道降级。"""
-    proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+    """发送 HTTP POST 请求到 Quake API，支持自动本地代理探测与直连双通道降级。"""
+    effective_proxy = resolve_local_proxy(proxy_url)
+    proxies = {"http": effective_proxy, "https": effective_proxy} if effective_proxy else None
     if proxies:
         try:
             r = requests.post(url, headers=headers, json=payload, proxies=proxies, timeout=timeout, verify=False)

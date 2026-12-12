@@ -7,7 +7,7 @@ from argparse import Namespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-from engine.resources import apply_budget, budget
+from engine.resources import apply_budget, apply_cpu_limit, budget, current_resource_share, kernel_gomaxprocs
 
 
 class TestBudget(unittest.TestCase):
@@ -26,6 +26,21 @@ class TestBudget(unittest.TestCase):
         args = Namespace(workers=None, alive_workers=None, resource_share=0.6)
         apply_budget(args)
         self.assertGreaterEqual(args.workers, 1)
+
+    def test_kernel_gomaxprocs_scales_with_cores(self):
+        self.assertEqual(kernel_gomaxprocs(share=0.6, cores=20), 4)
+        self.assertEqual(kernel_gomaxprocs(share=0.6, cores=8), 2)
+        self.assertEqual(kernel_gomaxprocs(share=0.6, cores=2), 1)
+
+    def test_apply_cpu_limit_updates_share_and_is_idempotent(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows Job Object CPU cap test only runs on win32")
+        self.assertTrue(apply_cpu_limit(0.6))
+        self.assertEqual(current_resource_share(), 0.6)
+        self.assertTrue(apply_cpu_limit(0.5))
+        self.assertEqual(current_resource_share(), 0.5)
+        self.assertTrue(apply_cpu_limit(0.6))
+        self.assertEqual(current_resource_share(), 0.6)
 
 
 if __name__ == "__main__":

@@ -27,12 +27,12 @@ from .parsers import load_proxies
 
 try:
     from engine.naming import NamedItem, arrange, format_name, parse_name
-    from engine.render import (build_proxy_groups, clean_proxy_dict, read_template_text, render_clash_yaml_text,
-                               resort_proxies, sort_proxies)
+    from engine.render import (clean_proxy_dict, read_template_text, render_clash_yaml_text,
+                               resolve_proxy_groups, resort_proxies, sort_proxies)
 except ImportError:
     from scripts.engine.naming import NamedItem, arrange, format_name, parse_name
-    from scripts.engine.render import (build_proxy_groups, clean_proxy_dict, read_template_text,
-                                       render_clash_yaml_text, resort_proxies, sort_proxies)
+    from scripts.engine.render import (clean_proxy_dict, read_template_text, render_clash_yaml_text,
+                                       resolve_proxy_groups, resort_proxies, sort_proxies)
 
 # 确保脚本根目录在 sys.path 中以便导入 sort_nodes / common
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -193,7 +193,8 @@ def merge_into_clash_config(base_path: str,
 
     clean_proxies = [clean_proxy_dict(p) for p in merged_proxies]
     front_fallback = [p.get("name") for p in merged_proxies if p.get("_front_fallback")]
-    new_groups = build_proxy_groups(clean_proxies, front_fallback=front_fallback)
+    tpl_groups = read_template_text(template_path)[2].get("proxy-groups") if template_path else base_data.get("proxy-groups")
+    new_groups = resolve_proxy_groups(tpl_groups, clean_proxies, front_fallback=front_fallback)
 
     # 注入并渲染
     target_data = deepcopy(base_data)

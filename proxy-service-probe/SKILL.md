@@ -11,7 +11,7 @@ description: 对代理节点执行服务能力测试（IP属地检测、AI解锁
 
 - **主流水线 `probe_services.py`（mihomo）**：默认一律使用，支持全部输入格式、本地/GitHub Actions Profile 与云端运行。
 - **备用流水线 `probe_singbox.py`（sing-box）**：仅当用户要求用 sing-box 内核验证兼容性，或需要直接产出 sing-box JSON 时使用。
-- 两者共用 `scripts/engine`（流程见 `engine/flow.py`）：高并发单次门禁 → 通过者采样丢包与延迟（失败者低并发复测 1 次，本地同时经前置单次探测）→ 出口核验 → 服务检测线（属地/AI/流媒体/WAF 并行 + 常驻浏览器）∥ 下载测速线（本地串行，仅开启测速时）→ 统一判定层打标 → 导出。出口未验证的节点不进入服务检测与测速。
+- 两者共用 `scripts/engine`（流程见 `engine/flow.py`）：高并发单次门禁 → 通过者采样丢包与延迟（失败者低并发复测 1 次，本地同时经前置单次探测）→ 出口核验 → 服务检测线（属地/AI/流媒体/WAF 并行 + 常驻浏览器）∥ 下载测速线（仅开启测速时；本地直连串行，落地经不同前置按实测带宽最多 2 路）→ 统一判定层打标 → 导出。出口未验证的节点不进入服务检测与测速。
 
 ## 默认契约
 
@@ -30,7 +30,7 @@ description: 对代理节点执行服务能力测试（IP属地检测、AI解锁
 | 测活与丢包 | 单次 204 门禁（状态码必须一致）→ 三端点采样，新建连接与复用连接分开计时；丢包率超淘汰线淘汰，中度丢包保留但不可作 Key、剥离 ✨️；Key 复核合并两轮样本（阈值以代码为准） | [testing-criteria.md](references/testing-criteria.md) §0 |
 | IP 属地 | 按真实出口绑定 IPinfo / ipwho.is / ipapi.is / DB-IP 与 Gemini、YT 信号；分歧优先取全源有效票严格多数；平票且纯 GeoIP 有共识时以 GeoIP 为准；平票无共识或无其他有效证据时以 Google 观测地区兜底；送中保留实际属地并标 `_⚠️CN` | [geolocation.md](references/geolocation.md) |
 | 信誉与家宽 | 多源共识评分 + 网络层四级家宽真实检测（严禁盲信上游节点自标家宽/双ISP名称）；多出口取最低分与最严等级，缺证据记未知 | [testing-criteria.md](references/testing-criteria.md) §1.4 |
-| AI 解锁 | OpenAI、Claude、Gemini（只认页面可用性标记）、Hugging Face、Grok；Groq 仅作 ✨️ 条件 | §2 |
+| AI 解锁 | OpenAI、Claude、Gemini（只认页面可用性标记）、Hugging Face（Web + API + Git/LFS/Xet 下载，`✨️` 必过）、Grok；Groq 仅作 ✨️ 条件 | §2 |
 | YouTube | Playwright 常驻 Chromium 实播 2 个视频各 ≥ 10 秒、非缓冲停滞、非机器人验证，前后复核出口；按 75 秒预算分配等待，不可能通过时提前停止 | §3 |
 | 免盾 | OpenAI Sentinel（匿名会话 PoW 难度）、Google/YouTube、Reddit、TikTok、Cloudflare 多站联合评分；WARP 以 CF trace 实测为准 | §4 |
 | 流媒体 / 防断流 | Netflix 授权片（跟随跳转，`Oh no!` 判仅自制剧）、Disney+（跳转到 unavailable/preview 判不可用）；防断流快检低于代码阈值淘汰 | §5.1–5.2 |
@@ -53,7 +53,7 @@ description: 对代理节点执行服务能力测试（IP属地检测、AI解锁
 - 链式落地（`_Lnd` 或实测需前置的 `_USAI` / `_GOAI`）沉底并注入 `dialer-proxy: "🛡️ Front前置"`（sing-box 为 `detour`）；直连 USAI/GOAI 与 🏠/`_ISP` 家宽不沉底。
 - **实测为准、实时更新**：每次测试后（无论全量测试、只测活或单项测试），均以本次最新实测结果为准更新对应前缀或后缀（如直连测通一律移除 `_Lnd`/`_lnd` 后缀与 `dialer-proxy`，经前置测通则标为落地并补上 `_Lnd` 与 `dialer-proxy`），绝不保留与最新实测相冲突的旧标记。
 - 落地节点不得进入 `🛡️ Front前置` 或 `⚡ Fast自动选择`；无 Key 时使用已验证的备用前置，再回落直连节点或 `DIRECT`。
-- 导出只替换母版的 `proxies` / `proxy-groups`，其余注释与空行逐字保留；测试前先校验母版。`probe_services.py` 导出 `.yaml`，`probe_singbox.py` 与 `convert_dual.py` 同时导出 `.json` 与 `.yaml`。
+- 导出以 `templates/template.yaml` 为母版，采用 Mihomo 官方 `include-all-proxies` + `filter` / `exclude-filter` / `exclude-type` 动态策略组（`🟢 最优节点` 隐藏 `fallback` 按 `✅ 解锁 USAI > ✨️ 综合全通 > ✅ 解锁 AI > 🚀 自动选择` 自动转移；`🛡️ Front前置` 首选 `⚡ Fast自动选择`，仅纳合格 `Key`/`Free`；`✨️ 综合全通` 仅纳 `✨️`；`✅ 解锁 USAI` 仅纳 `❇️`+`✨️`+`🇺🇸`；`🎬 国际流媒体` 兼显子组与 `_NF`/`_D+` 节点；`🔒️ 落地节点` 排除 `Key`/`Free`/`Go`(非`GOAI`)/`Mid`）；导出时仅替换 `proxies`（及无 Key 回落时替换前置组），其余注释与空行逐字保留；测试前先校验母版。`probe_services.py` 导出 `.yaml`，`probe_singbox.py` 与 `convert_dual.py` 同时导出 `.json` 与 `.yaml`。
 
 徽章由统一判定层 `scripts/engine/verdict.py` 给出：本轮测过的维度只用本轮证据，未测维度才继承原名标记。徽章判据、Key 准入、默认编号、`--resort` 排序与示例见 [naming-and-sorting.md](references/naming-and-sorting.md)；策略组成员与母版规则见 [config-rendering.md](references/config-rendering.md)。
 

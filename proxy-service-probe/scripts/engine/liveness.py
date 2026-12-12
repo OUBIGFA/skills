@@ -228,6 +228,18 @@ def pick_chain_fronts(rows, landing_proxy, limit=MAX_CHAIN_FRONTS):
     return chosen
 
 
+def rotate_first_front(plan, turn, preferred):
+    """
+    落地测速分流：在 plan 中满足 preferred 的前置之间按 turn 轮换首选，其余前置保持原顺序作备用。
+    不同落地节点的首选前置因此分散，测速线可同时经不同前置测速；满足条件的前置不足 2 个时原样返回。
+    """
+    eligible = [f for f in plan if preferred(f)]
+    if len(eligible) < 2:
+        return list(plan)
+    first = eligible[turn % len(eligible)]
+    return [first] + [f for f in plan if f is not first]
+
+
 def rank_chain_fronts(alive_rows, landing_proxy, limit=MAX_CHAIN_FRONTS):
     """测活阶段的前置偏好：丢包率升序、延迟升序。"""
     def quality(r):

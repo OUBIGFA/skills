@@ -29,7 +29,8 @@ OBSERVER_JS = """
         error: null, botRequired: false, signInRequired: false
     };
     let previousVideo = null;
-    const check = () => {
+    let lastTextCheck = null;
+    const checkText = (now) => {
         const text = document.body ? document.body.innerText : "";
         if (/sign in to confirm you['’]re not a bot/i.test(text) || text.includes("正在验证您是否是真人")) {
             probe.botRequired = true;
@@ -37,17 +38,21 @@ OBSERVER_JS = """
         if (/sign in to confirm your age|this video is age-restricted/i.test(text)) {
             probe.signInRequired = true;
         }
+        lastTextCheck = now;
+    };
+    const check = () => {
+        const now = performance.now();
         const video = document.querySelector('video');
         if (!video) {
             probe.stalled = true;
             probe.lastTime = probe.lastWall = null;
+            checkText(now);
             return;
         }
         if (video !== previousVideo) {
             probe.lastTime = probe.lastWall = null;
             previousVideo = video;
         }
-        const now = performance.now();
         const delta = probe.lastTime === null ? 0 : video.currentTime - probe.lastTime;
         const elapsed = probe.lastWall === null ? 0 : (now - probe.lastWall) / 1000;
         probe.readyState = video.readyState;
@@ -55,6 +60,9 @@ OBSERVER_JS = """
         probe.error = video.error ? video.error.code : null;
         const healthy = !video.paused && !video.seeking && video.readyState >= 3 && !probe.error && !probe.inAd;
         probe.stalled = !healthy || delta <= 0;
+        if (!healthy || lastTextCheck === null || now - lastTextCheck >= 1000) {
+            checkText(now);
+        }
         // 只计健康实播，跳进度、广告或倍速不能伪造 10 秒观看；墙钟为计时上限。
         if (healthy && elapsed > 0 && delta > 0 && delta <= elapsed * 1.5 + 0.1) {
             probe.playedSeconds += Math.min(delta, elapsed);
@@ -64,7 +72,7 @@ OBSERVER_JS = """
         video.muted = true;
         if (video.paused && !video.ended) video.play().catch(() => {});
     };
-    setInterval(check, 300);
+    setInterval(check, 500);
 })();
 """
 
@@ -137,8 +145,9 @@ VIDEO_MAX_WAIT = 20.0       # 单个视频最长等待
 VIDEO_MIN_BUDGET = 15.0     # 一个视频至少需要的时间 (起播 + 10 秒健康播放)
 PASSES_REQUIRED = 2
 RESTART_EVERY = 50          # 每处理这么多节点重启一次 Chromium，回收内存
+SHIELD_CONCURRENCY = 2      # 单浏览器实例内同时打开的免盾页面上限，避免 5 站全开打满 CPU
 LAUNCH_ARGS = ["--disable-quic", "--disable-blink-features=AutomationControlled",
-               "--autoplay-policy=no-user-gesture-required"]
+               "--autoplay-policy=no-user-gesture-required", "--mute-audio"]
 
 
 def plan_video_wait(remaining, videos_left, passes_needed):
@@ -213,7 +222,7 @@ async def youtube_check(browser, proxy_url, expected_ip=None, budget=YOUTUBE_BUD
     if expected_ip and not expected:
         return unverified("invalid_expected_ip")
     context = await browser.new_context(proxy={"server": proxy_url, "bypass": "<-loopback>"}, user_agent=UA,
-                                        locale="en-US", viewport={"width": 960, "height": 600})
+                                        locale="en-US", viewport={"width": 640, "height": 360})
     try:
         egress["before"] = await _get_context_ip(context, expected_ip=expected)
         if not egress["before"] or (expected and egress["before"] != expected):
@@ -243,9 +252,15 @@ async def youtube_check(browser, proxy_url, expected_ip=None, budget=YOUTUBE_BUD
             "seconds": round(time.monotonic() - started, 1)}
 
 
-async def shield_check(browser, proxy_url, targets=SHIELD_TARGETS):
-    """浏览器免盾复核：各站独立 context 并行打开 (旧实现逐站串行)。"""
-    results = await asyncio.gather(*(_probe_one_browser(browser, proxy_url, t) for t in targets))
+async def shield_check(browser, proxy_url, targets=SHIELD_TARGETS, concurrency=SHIELD_CONCURRENCY):
+    """浏览器免盾复核：各站独立 context 受并发上限控制，避免单实例渲染进程过载。"""
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def run_one(target):
+        async with sem:
+            return await _probe_one_browser(browser, proxy_url, target)
+
+    results = await asyncio.gather(*(run_one(t) for t in targets))
     return {t["name"]: r for t, r in zip(targets, results)}
 
 
@@ -298,6 +313,8 @@ class BrowserWorker:
                 self._playwright = None
         try:
             asyncio.run_coroutine_threadsafe(shutdown(), self._loop).result(15)
+        except Exception:
+            pass
         finally:
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(5)

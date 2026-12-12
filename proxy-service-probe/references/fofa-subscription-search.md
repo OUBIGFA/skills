@@ -22,7 +22,7 @@
   "email": "",
   "key": "",
   "quake_key": "",
-  "proxy": "http://127.0.0.1:3067",
+  "proxy": "auto",
   "page_size": 80,
   "timeout": 12,
   "max_nodes_per_subscription": 300,
@@ -42,7 +42,7 @@
 | `password` | string | FoFa / NOSEC 登录密码（用于自动登录续期） |
 | `key` | string | FoFa 官方 API Key（选填，用于官方 API 调用，永不过期） |
 | `quake_key` | string | 360 Quake API Key 凭证（自动注入 `X-QuakeToken` 请求头） |
-| `proxy` | string | 本地 HTTP/SOCKS 代理客户端地址（如 `http://127.0.0.1:3067`），网络受阻时自动尝试代理与直连双通道保底 |
+| `proxy` | string | 本地 HTTP/SOCKS 代理地址；默认 `"auto"` 按环境变量 → 系统代理 → 常见本地代理端口自动适配，也可设 `"direct"` 强制直连或显式填写地址（代理不可达时自动降级直连） |
 | `page_size`| int | 每次检索请求的结果数量（FoFa / Quake 单页通常支持最大 50 条） |
 | `timeout` | int | 单次检索与订阅抓取的超时阈值（秒） |
 | `max_nodes_per_subscription` | int | 单订阅源节点数量上限（默认 `300`，超过此阈值视为公开聚合低质垃圾源予以丢弃） |
