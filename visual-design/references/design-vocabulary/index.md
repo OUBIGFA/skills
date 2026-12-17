@@ -1,8 +1,3 @@
----
-name: topinspo-design-vocabulary
-description: "Use when a user asks to apply design vocabulary, write precise UI design prompts, or refine interface spacing, typography, color, shape, depth, motion, components, or AI interaction patterns. 适用于设计词汇查询、界面设计说明和正向设计提示词。"
----
-
 # 设计词汇：从目标到可执行说明
 
 以 Topinspo「设计词汇」分类的 85 个词条为检索基础，把设计目标表达为具体对象、视觉规则、交互行为和可核查结果。全部示例采用正向目标描述。
@@ -19,16 +14,16 @@ description: "Use when a user asks to apply design vocabulary, write precise UI 
 
 | 设计目标 | 参考文件 | 词条数 |
 | --- | --- | ---: |
-| 安排间距、信息分组和对齐 | [间距](references/spacing.md) | 8 |
-| 建立文字层级和阅读节奏 | [排版](references/typography.md) | 10 |
-| 表达重点、状态和可读关系 | [颜色](references/color.md) | 8 |
-| 统一容器、图标和媒体形状 | [形状](references/shape.md) | 9 |
-| 组织浮层、遮罩与滚动关系 | [层次](references/depth.md) | 6 |
-| 表达变化过程和即时反馈 | [动效](references/motion.md) | 11 |
-| 选取适合任务的控件和布局 | [布局与组件](references/layout-ui.md) | 21 |
-| 设计 AI 输入、结果与任务状态 | [AI 界面](references/ai-patterns.md) | 12 |
+| 安排间距、信息分组和对齐 | [间距](spacing.md) | 8 |
+| 建立文字层级和阅读节奏 | [排版](typography.md) | 10 |
+| 表达重点、状态和可读关系 | [颜色](color.md) | 8 |
+| 统一容器、图标和媒体形状 | [形状](shape.md) | 9 |
+| 组织浮层、遮罩与滚动关系 | [层次](depth.md) | 6 |
+| 表达变化过程和即时反馈 | [动效](motion.md) | 11 |
+| 选取适合任务的控件和布局 | [布局与组件](layout-ui.md) | 21 |
+| 设计 AI 输入、结果与任务状态 | [AI 界面](ai-patterns.md) | 12 |
 
-组合多个词汇编写完整设计说明时，参考 [组合正例](references/recipes.md)。核对抓取范围和词条完整性时，读取 [来源记录](references/source.md) 与 [词条索引](references/source-index.json)。
+组合多个词汇编写完整设计说明时，参考 [组合正例](recipes.md)。核对抓取范围和词条完整性时，读取 [来源记录](source.md) 与 [词条索引](source-index.json)。
 
 ## 输出形态
 
@@ -45,6 +40,7 @@ description: "Use when a user asks to apply design vocabulary, write precise UI 
 
 ## 使用约定
 
+- 在 `visual-design` 中使用时，若词条示例与 `visual-design` 核心准则（如禁止大框套小框、撤销优于确认、零 Emoji、热区与动效规范）存在重叠，以 `visual-design` 核心准则及项目已有约定为准；本目录主要提供标准中英词汇、正向设计提示、AI 交互模式与核查方法。
 - 每条建议围绕本次目标展开，保留已有功能与数据语义。
 - 对同一词条中的多种组件，按各自成立的场景选择；例如确认任务使用模态对话框，关联详情可以使用抽屉。
 - 所有说明采用可实施的正向描述，示例保持单一有效方案或多个各自成立的方案。

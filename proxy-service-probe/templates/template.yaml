@@ -429,10 +429,8 @@ rules:
 - DOMAIN-SUFFIX,coarena.ai,🔀 AI 服务
 - DOMAIN-SUFFIX,packet.ai,🔀 AI 服务
 - DOMAIN-SUFFIX,oneaiapikey.com,🔀 AI 服务
-- DOMAIN-KEYWORD,meta,🔀 AI 服务
 - DOMAIN-KEYWORD,antigravity,🔀 AI 服务
 - DOMAIN-KEYWORD,antigravity-unleash,🔀 AI 服务
-- DOMAIN-KEYWORD,yout,🔀 AI 服务
 - DOMAIN-KEYWORD,coarena,🔀 AI 服务
 - DOMAIN-KEYWORD,oneaiapikey,🔀 AI 服务
 
@@ -473,8 +471,6 @@ rules:
 
   # --- 用户自定义翻墙域名 ---
 - DOMAIN,note.com,🌏️ 节点选择
-- DOMAIN,www-ccv.adobe.io,🌏️ 节点选择
-- DOMAIN,p13n.adobe.io,🌏️ 节点选择
 - DOMAIN,special.dmm.co.jp,🌏️ 节点选择
 - DOMAIN-SUFFIX,filen.io,🌏️ 节点选择
 - DOMAIN-SUFFIX,xd.com,🌏️ 节点选择
@@ -518,8 +514,6 @@ rules:
 - DOMAIN-SUFFIX,manhuagui.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,koofr.net,🌏️ 节点选择
 - DOMAIN-SUFFIX,tubly.download,🌏️ 节点选择
-- DOMAIN-SUFFIX,prompt.ql.app,🌏️ 节点选择
-- DOMAIN-SUFFIX,pro.hasura.io,🌏️ 节点选择
 - DOMAIN-SUFFIX,ql.app,🌏️ 节点选择
 - DOMAIN-SUFFIX,hasura.io,🌏️ 节点选择
 - DOMAIN-SUFFIX,code.run,🌏️ 节点选择
@@ -533,7 +527,6 @@ rules:
 - DOMAIN-KEYWORD,northflank,🌏️ 节点选择
 - DOMAIN-KEYWORD,tv.garden,🌏️ 节点选择
 - DOMAIN-KEYWORD,pokepay,🌏️ 节点选择
-- DOMAIN-KEYWORD,okx,🌏️ 节点选择
 - DOMAIN-KEYWORD,bitmart,🌏️ 节点选择
 - DOMAIN-KEYWORD,naizi,🌏️ 节点选择
 - DOMAIN-KEYWORD,search-sharp,🌏️ 节点选择
@@ -601,10 +594,12 @@ rules:
 - DOMAIN-SUFFIX,hybgzs.com,DIRECT
 - DOMAIN-SUFFIX,cgfxw.com,🌏️ 节点选择
 - DOMAIN-SUFFIX,muyuan.do,DIRECT
-- DOMAIN-SUFFIX,api666.zzzcoding.org,DIRECT
+- DOMAIN-SUFFIX,zzzcoding.org,DIRECT
 - DOMAIN-SUFFIX,kyc-helper.org,DIRECT
+- DOMAIN-SUFFIX,c4dsky.com,DIRECT
 - DOMAIN-KEYWORD,cgfxw,🌏️ 节点选择
 - DOMAIN-KEYWORD,c4dsky,DIRECT
+- DOMAIN-KEYWORD,gfxcamp,DIRECT
 - DOMAIN-KEYWORD,c4dco,DIRECT
 - DOMAIN-KEYWORD,hybgzs,DIRECT
 - DOMAIN-KEYWORD,muyuan,DIRECT

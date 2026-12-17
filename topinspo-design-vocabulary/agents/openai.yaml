@@ -1,4 +1,0 @@
-interface:
-  display_name: "设计词汇 · 正向应用"
-  short_description: "85 个中英文设计词汇，按 8 个主题提供可复用的正向提示与核查方法"
-  default_prompt: "使用 $topinspo-design-vocabulary，为当前界面选择适合的设计词汇，写出具体的正向设计说明与核查方法。"
