@@ -6,7 +6,7 @@
 - Netflix：跟随跳转 (非美国地区先 301 到 /xx-yy/title/...)；授权片 81280792 (LEGO Ninjago) 或 70143836 (Breaking Bad)
   任一可看才授 _NF；两部都显示 "Oh no!" 为仅自制剧，不授 _NF。
 - Disney+：跟随跳转，最终地址含 unavailable / preview 即不可用。
-- Gemini：只认页面可用性标记 45631641 为 true；标记缺失记未知。
+- Gemini：无硬编码内部标记的多信号判定（HTTP/重定向风控、显式不支持文案、动态官方支持地区表、跨语言页面特征）。
 - Hugging Face：复用 huggingface/huggingface_hub 官方协议，验证 Web 门户 + 模型 API + Git 文件下载 + LFS/Xet-Bridge CDN 字节流下载 + Xet CAS 分块下载；任一环节被拦截或下载失败即判定不通过。
 - Sentinel：匿名请求改用 backend-anon 端点并带 oai-device-id (backend-api 对匿名请求固定 401)，读取上限 256 KB
   (响应约 90 KB，16 KB 截断会导致 JSON 解析失败)；解析失败记 UNKNOWN，不再当作“无 PoW 直通”。
@@ -123,16 +123,17 @@ def probe_claude(proxies, timeout=(3.0, 6.0)):
 
 
 def probe_gemini(google_region_info):
-    """Gemini：只认 Google 地区探测里解析到的可用性标记；送中直接判封锁，标记缺失记未知。"""
+    """Gemini：透传多信号地区探测结果；送中直接判封锁，缺有效判定特征记未知。"""
     info = google_region_info or {}
     if info.get("is_sent_to_china"):
         return {"status": "blocked", "reason": "google_region_cn"}
     avail = info.get("gemini_available")
+    reason = info.get("gemini_reason")
     if avail is True:
-        return {"status": "passed", "reason": "availability_marker_true"}
+        return {"status": "passed", "reason": reason or "availability_confirmed"}
     if avail is False:
-        return {"status": "blocked", "reason": "availability_marker_false"}
-    return {"status": "unknown", "reason": "availability_marker_missing"}
+        return {"status": "blocked", "reason": reason or "region_unavailable"}
+    return {"status": "unknown", "reason": reason or "availability_marker_missing"}
 
 
 def probe_groq(proxies, timeout=(3.0, 6.0)):

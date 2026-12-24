@@ -26,13 +26,15 @@ from engine.services import (HF_LFS_MAGIC_ZIP, classify_disney, classify_hugging
 class TestAIProbe(unittest.TestCase):
 
     def test_gemini_detection(self):
-        # 1. 正常解锁
-        res = probe_gemini({"gemini_available": True, "is_sent_to_china": False})
+        # 1. 正常解锁 (透传 reason)
+        res = probe_gemini({"gemini_available": True, "gemini_reason": "supported_region_page_ok", "is_sent_to_china": False})
         self.assertEqual(res["status"], "passed")
+        self.assertEqual(res["reason"], "supported_region_page_ok")
 
         # 2. 地区不支持
-        res_unsupp = probe_gemini({"gemini_available": False, "is_sent_to_china": False})
+        res_unsupp = probe_gemini({"gemini_available": False, "gemini_reason": "unsupported_region", "is_sent_to_china": False})
         self.assertEqual(res_unsupp["status"], "blocked")
+        self.assertEqual(res_unsupp["reason"], "unsupported_region")
 
         # 3. 送中标记剥离
         res_cn = probe_gemini({"gemini_available": True, "is_sent_to_china": True})

@@ -4,10 +4,12 @@
 以及属地仲裁 (全源严格多数 → 平票 GeoIP 共识 → Google 兜底；送中保留实际属地并标 _⚠️CN)。
 
 与旧实现的差异：
-- Gemini 页面缺少可用性标记 (45631641) 时记为未知，不再按地区码推断“可用” (香港等不支持地区曾被误判)。
+- 移除已失效的 Gemini 内部灰度标记 (45631641)；改为复用开源社区多信号方案：
+  HTTP/重定向风控 → 显式不支持地区文案 → 官方实时支持地区表 (懒加载缓存，排除 Workspace only) → 跨语言有效页面特征 (<title> 含 Gemini + WIZ_global_data)，首页缺标记时补探 /app?hl=en。
 - 属地一致性只读本轮仲裁结果 (geo_decision)，不读节点名里残留的 _GOAI / _GUI。
 """
 import hashlib
+import html as _html
 import ipaddress
 import json
 import math
@@ -26,7 +28,31 @@ from geodata import COLO  # noqa: E402  (engine.regions 已把 scripts 目录加
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 GEMINI_REGION_PATTERN = re.compile(r',\s*2,\s*1,\s*200,\s*\\*"([A-Z]{3})\\*"')
-GEMINI_AVAILABILITY_PATTERN = re.compile(r'(?:\[45631641\s*,\s*null\s*,\s*|\\*["\']45631641\\*["\']\s*:\s*)(true|false|null)')
+GEMINI_UNSUPPORTED_TEXT_RE = re.compile(
+    r"(?:isn['’]?t|is\s+not|not)\s+(?:currently\s+)?(?:available|supported)\s+in\s+your\s+(?:country|region)",
+    re.I,
+)
+GEMINI_TITLE_RE = re.compile(r"<title[^>]*>[^<]*gemini[^<]*</title>", re.I)
+GEMINI_BLOCKED_URL_RE = re.compile(r"(?:/sorry/|unsupported|not[-_]available)", re.I)
+GEMINI_SUPPORT_URL = "https://support.google.com/gemini/answer/13575153?hl=en"
+# Google 官方支持地区页与 ISO 3166 标准拼写差异的精确映射（仅做名称归一化，不作地区白名单）
+_GEMINI_NAME_ALIASES = {
+    "Brunei": "BN",
+    "Caribbean Netherlands": "BQ",
+    "Democratic Republic of the Congo": "CD",
+    "French Southern and Antarctic Lands": "TF",
+    "Kosovo": "XK",
+    "Macau": "MO",
+    "Micronesia": "FM",
+    "Palestine": "PS",
+    "Pitcairn Islands": "PN",
+    "Saint Martin": "MF",
+    "São Tomé and Príncipe": "ST",
+    "Sint Maarten": "SX",
+    "U.S. Virgin Islands": "VI",
+    "Vatican City": "VA",
+}
+_GEMINI_SUPPORTED_CACHE = None
 YOUTUBE_GL_PATTERN = re.compile(r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Za-z]{2})"')
 YOUTUBE_COUNTRY_PATTERN = re.compile(r'"countryCode"\s*:\s*"([A-Za-z]{2})"')
 
@@ -163,20 +189,103 @@ def probe_egress(proxies=None, timeout=(2.5, 4.5), *, ipv6=True):
     return result
 
 
-def parse_gemini_region(text):
-    codes = sorted({cc for raw in GEMINI_REGION_PATTERN.findall(text) if (cc := alpha3_to_alpha2(raw))})
-    values = set(GEMINI_AVAILABILITY_PATTERN.findall(text))
-    available = {'true': True, 'false': False, 'null': None}.get(next(iter(values))) if len(values) == 1 else None
-    if available is None and values:
-        if 'true' in values and 'false' not in values:
-            available = True
-        elif 'false' in values and 'true' not in values:
-            available = False
-    # 标记缺失时只在受限地区判不可用；其余地区记未知，不按地区码推断“可用”
-    if available is None and len(codes) == 1 and codes[0] in RESTRICTED_POISON_COUNTRIES:
-        available = False
-    return {"country_code": codes[0] if len(codes) == 1 else None, "candidates": codes,
-            "gemini_available": available, "status": 'observed' if len(codes) == 1 else 'ambiguous' if codes else 'missing_marker'}
+def has_valid_gemini_page(text):
+    """跨语言校验是否为有效 Gemini Web 页面，防止空白页/劫持页/通用报错页被误判为解锁。"""
+    body = text or ""
+    return bool(GEMINI_TITLE_RE.search(body)) and "WIZ_global_data" in body
+
+
+def parse_gemini_supported_countries(html_text):
+    """动态解析 Google 官方 Gemini Web 支持国家/地区页，排除仅限 Workspace 的条目。"""
+    text = html_text or ""
+    anchor = text.find("Mainland China")
+    if anchor < 0:
+        anchor = text.find("United States")
+    if anchor < 0:
+        return frozenset()
+    start = text.rfind("Albania", 0, anchor)
+    if start < 0:
+        start = max(0, anchor - 2000)
+    z_idx = text.find("Zimbabwe", anchor)
+    end = text.find("</ul>", z_idx) + 5 if z_idx > anchor else text.find("</ul>", anchor)
+    if end <= start:
+        return frozenset()
+    chunk = text[max(0, start - 50):end]
+    result = set()
+    for raw in re.findall(r'<li[^>]*>(.*?)</li>', chunk, re.S | re.I):
+        name = re.sub(r'\s+', ' ', _html.unescape(re.sub(r'<[^>]+>', '', raw))).strip()
+        if not name or "workspace only" in name.lower():
+            continue
+        if name in _GEMINI_NAME_ALIASES:
+            result.add(_GEMINI_NAME_ALIASES[name])
+            continue
+        cleaned = re.sub(r'^the\s+', '', re.sub(r'\s*\(.*?\)\s*', ' ', name), flags=re.I).strip()
+        for cand in (name, cleaned):
+            if cand in _GEMINI_NAME_ALIASES:
+                result.add(_GEMINI_NAME_ALIASES[cand])
+                break
+            cc = country_from_name(cand)
+            if cc:
+                result.add(cc)
+                break
+    return frozenset(result)
+
+
+def refresh_gemini_supported_countries(proxies=None, timeout=(3.0, 6.0)):
+    """每进程懒加载一次 Google 官方支持地区表；失败时保持 None，自动退回受限黑名单模式。"""
+    global _GEMINI_SUPPORTED_CACHE
+    evidence, text = fetch_evidence(GEMINI_SUPPORT_URL, proxies, timeout)
+    if evidence.get("status") == "ok" and text:
+        parsed = parse_gemini_supported_countries(text)
+        if len(parsed) >= 100:
+            _GEMINI_SUPPORTED_CACHE = parsed
+            return parsed
+    return _GEMINI_SUPPORTED_CACHE
+
+
+def parse_gemini_region(text, *, http_status=200, final_url="", supported_countries=None):
+    """
+    无硬编码内部标记的 Gemini 可用性判定（对齐开源社区多信号方案）：
+    1. HTTP 403/451 或被跳转至 wind/unsupported 页面 -> 封锁；
+    2. 页面包含明确地区不支持提示 -> 封锁；
+    3. 提取 Gemini 页面三字母地区码：
+       - 多地区冲突 -> 未知 (ambiguous)；
+       - 命中受限国家或不在动态官方支持列表中 -> 封锁；
+       - 通过跨语言有效页面校验 (<title> 含 Gemini + WIZ_global_data) -> 通过；
+       - 其余缺少有效页面特征 -> 未知。
+    """
+    body = text or ""
+    codes = sorted({cc for raw in GEMINI_REGION_PATTERN.findall(body) if (cc := alpha3_to_alpha2(raw))})
+    single_cc = codes[0] if len(codes) == 1 else None
+    status_label = 'observed' if single_cc else 'ambiguous' if codes else 'missing_marker'
+
+    if http_status in (403, 451):
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": False,
+                "gemini_reason": "http_blocked", "status": status_label}
+    if final_url and GEMINI_BLOCKED_URL_RE.search(str(final_url)):
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": False,
+                "gemini_reason": "redirect_blocked", "status": status_label}
+    if GEMINI_UNSUPPORTED_TEXT_RE.search(body):
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": False,
+                "gemini_reason": "unsupported_text", "status": status_label}
+    if len(codes) > 1:
+        return {"country_code": None, "candidates": codes, "gemini_available": None,
+                "gemini_reason": "ambiguous_region", "status": "ambiguous"}
+    if not single_cc:
+        return {"country_code": None, "candidates": codes, "gemini_available": None,
+                "gemini_reason": "missing_marker", "status": "missing_marker"}
+    if single_cc in RESTRICTED_POISON_COUNTRIES:
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": False,
+                "gemini_reason": "restricted_region", "status": "observed"}
+    if supported_countries and single_cc not in supported_countries:
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": False,
+                "gemini_reason": "unsupported_region", "status": "observed"}
+    if has_valid_gemini_page(body):
+        reason = "supported_region_page_ok" if supported_countries else "region_page_ok"
+        return {"country_code": single_cc, "candidates": codes, "gemini_available": True,
+                "gemini_reason": reason, "status": "observed"}
+    return {"country_code": single_cc, "candidates": codes, "gemini_available": None,
+            "gemini_reason": "page_marker_missing", "status": "observed"}
 
 
 def parse_youtube_region(text):
@@ -187,20 +296,55 @@ def parse_youtube_region(text):
             "status": 'observed' if valid else 'ambiguous' if gl or country else 'missing_marker'}
 
 
-def probe_google_region(proxies, timeout=(2.5, 5.0)):
+def _fetch_gemini_signal(url, proxies, timeout, supported_countries):
+    evidence, text = fetch_evidence(url, proxies, timeout)
+    http_status = evidence.get('http_status')
+    final_url = evidence.get('final_url', '')
+    if evidence.get('status') == 'ok':
+        return {**evidence, **parse_gemini_region(
+            text, http_status=http_status or 200, final_url=final_url,
+            supported_countries=supported_countries,
+        )}
+    if http_status in (403, 451):
+        return {**evidence, "country_code": None, "candidates": [],
+                "gemini_available": False, "gemini_reason": "http_blocked"}
+    return evidence
+
+
+def probe_google_region(proxies, timeout=(2.5, 5.0), *, supported_countries=None):
     """Gemini 显式地区优先，YT 双标记一致才兜底；不从域名或语言推断国家。"""
+    active_supported = _GEMINI_SUPPORTED_CACHE if supported_countries is None else supported_countries
     signals = {}
-    for name, url, parser in (("gemini", "https://gemini.google.com/", parse_gemini_region),
-                              ("youtube", "https://www.youtube.com/premium", parse_youtube_region)):
-        evidence, text = fetch_evidence(url, proxies, timeout)
-        signals[name] = {**evidence, **parser(text)} if evidence['status'] == 'ok' else evidence
-    gemini, youtube = signals['gemini'], signals['youtube']
+    gemini = _fetch_gemini_signal("https://gemini.google.com/", proxies, timeout, active_supported)
+    signals['gemini'] = gemini
+    if (gemini.get('gemini_available') is None
+            and gemini.get('country_code') not in RESTRICTED_POISON_COUNTRIES
+            and 'CN' not in gemini.get('candidates', [])
+            and gemini.get('http_status') not in (403, 451)
+            and gemini.get('status') != 'error'):
+        # 参照 LoYuen/UnlockCheck：首页缺少可用性特征时补探 /app?hl=en
+        app_sig = _fetch_gemini_signal("https://gemini.google.com/app?hl=en", proxies, timeout, active_supported)
+        signals['gemini_app'] = app_sig
+        if app_sig.get('gemini_available') is not None:
+            gemini = {**gemini,
+                      'country_code': gemini.get('country_code') or app_sig.get('country_code'),
+                      'candidates': gemini.get('candidates') or app_sig.get('candidates', []),
+                      'gemini_available': app_sig['gemini_available'],
+                      'gemini_reason': app_sig.get('gemini_reason')}
+        elif not gemini.get('country_code') and app_sig.get('country_code'):
+            gemini = {**gemini, 'country_code': app_sig['country_code'],
+                      'candidates': app_sig.get('candidates', []),
+                      'status': app_sig.get('status', gemini.get('status'))}
+    yt_evidence, yt_text = fetch_evidence("https://www.youtube.com/premium", proxies, timeout)
+    youtube = {**yt_evidence, **parse_youtube_region(yt_text)} if yt_evidence['status'] == 'ok' else yt_evidence
+    signals['youtube'] = youtube
     gcc, ycc = gemini.get('country_code'), youtube.get('country_code')
     cc = gcc or ycc
     sent_cn = 'CN' in gemini.get('candidates', []) or ycc == 'CN'
     return {"status": 'observed' if cc else 'unknown', "country_code": cc,
             "region_code": pycountry.countries.get(alpha_2=gcc).alpha_3 if gcc else None,
             "gemini_available": False if sent_cn else gemini.get('gemini_available'),
+            "gemini_reason": "google_region_cn" if sent_cn else gemini.get('gemini_reason'),
             "source": 'gemini_page' if gcc else 'youtube_premium' if ycc else None,
             "is_sent_to_china": sent_cn, "conflict": bool(gcc and ycc and gcc != ycc),
             "details": {"google_search": None, "gemini": gcc, "youtube": ycc}, "signals": signals}

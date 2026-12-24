@@ -34,14 +34,18 @@ def info(cc='JP', ip=IP):
     return {**geo.geo_consensus(records), 'ip': ip, 'records': records}
 
 
+VALID_GEMINI_PAGE = '<title>\u200eGoogle Gemini</title><script>window.WIZ_global_data = {};</script>'
+
+
 class GoogleRegionTests(unittest.TestCase):
     def test_gemini_plain_escaped_and_whitespace(self):
-        for text in [',2,1,200,"JPN" [45631641,null,true]',
-                     r',2,1,200,\"JPN\" [45631641,null,true]',
-                     ', 2, 1, 200, "JPN" [45631641, null, true]']:
+        for text in [f'{VALID_GEMINI_PAGE} ,2,1,200,"JPN"',
+                     VALID_GEMINI_PAGE + r' ,2,1,200,\"JPN\"',
+                     f'{VALID_GEMINI_PAGE} , 2, 1, 200, "JPN"']:
             result = geo.parse_gemini_region(text)
             self.assertEqual(result['country_code'], 'JP')
             self.assertTrue(result['gemini_available'])
+            self.assertEqual(result['gemini_reason'], 'region_page_ok')
 
     def test_ambiguous_or_invalid_gemini_is_unknown(self):
         self.assertIsNone(geo.parse_gemini_region(',2,1,200,"USA",2,1,200,"JPN"')['country_code'])
@@ -56,23 +60,25 @@ class GoogleRegionTests(unittest.TestCase):
 
     @patch.object(geo, 'fetch_evidence')
     def test_no_google_com_us_vote_and_gemini_beats_yt_default(self, fetch):
-        fetch.side_effect = [({'status': 'ok'}, ',2,1,200,"JPN"'),
-                             ({'status': 'ok'}, '"INNERTUBE_CONTEXT_GL":"US"')]
+        fetch.side_effect = [({'status': 'ok', 'http_status': 200}, f'{VALID_GEMINI_PAGE},2,1,200,"JPN"'),
+                             ({'status': 'ok', 'http_status': 200}, '"INNERTUBE_CONTEXT_GL":"US"')]
         result = geo.probe_google_region({})
         self.assertEqual(result['country_code'], 'JP')
         self.assertEqual(result['source'], 'gemini_page')
         self.assertIsNone(result['details']['google_search'])
+        self.assertTrue(result['gemini_available'])
         self.assertEqual(fetch.call_count, 2)
 
     @patch.object(geo, 'fetch_evidence')
     def test_china_cannot_be_outvoted(self, fetch):
-        fetch.side_effect = [({'status': 'ok'}, ',2,1,200,"CHN" [45631641,null,true]'),
-                             ({'status': 'ok'}, '"INNERTUBE_CONTEXT_GL":"JP","countryCode":"JP"')]
+        fetch.side_effect = [({'status': 'ok', 'http_status': 200}, f'{VALID_GEMINI_PAGE},2,1,200,"CHN"'),
+                             ({'status': 'ok', 'http_status': 200}, '"INNERTUBE_CONTEXT_GL":"JP","countryCode":"JP"')]
         result = geo.probe_google_region({})
         self.assertEqual(result['country_code'], 'CN')
         self.assertTrue(result['is_sent_to_china'])
         self.assertTrue(result['conflict'])
         self.assertFalse(result['gemini_available'])
+        self.assertEqual(result['gemini_reason'], 'google_region_cn')
 
 
 class GeoEvidenceTests(unittest.TestCase):
@@ -274,11 +280,82 @@ class GeoEvidenceTests(unittest.TestCase):
 
 
 class GeminiMarkerAndConsistencyTests(unittest.TestCase):
-    def test_gemini_missing_marker_unknown(self):
-        self.assertIsNone(geo.parse_gemini_region(',2,1,200,"HKG"')['gemini_available'])
-        self.assertIsNone(geo.parse_gemini_region(',2,1,200,"USA"')['gemini_available'])
-        self.assertFalse(geo.parse_gemini_region(',2,1,200,"CHN"')['gemini_available'])
-        self.assertTrue(geo.parse_gemini_region('\\"45631641\\":true ,2,1,200,"HKG"')['gemini_available'])
+    def test_gemini_multi_signal_without_magic_flag(self):
+        # 仅含地区码但缺少有效 Gemini 页面特征 (如空白/劫持页) -> 未知
+        bare_us = geo.parse_gemini_region(',2,1,200,"USA"')
+        self.assertIsNone(bare_us['gemini_available'])
+        self.assertEqual(bare_us['gemini_reason'], 'page_marker_missing')
+
+        # 有效跨语言页面特征 + 支持地区 (无需任何内部灰度标记编号) -> 通过
+        ok_us = geo.parse_gemini_region(f'{VALID_GEMINI_PAGE},2,1,200,"USA"')
+        self.assertTrue(ok_us['gemini_available'])
+        self.assertEqual(ok_us['gemini_reason'], 'region_page_ok')
+
+        # 受限国家即使页面正常也判定为封锁
+        cn = geo.parse_gemini_region(f'{VALID_GEMINI_PAGE},2,1,200,"CHN"')
+        self.assertFalse(cn['gemini_available'])
+        self.assertEqual(cn['gemini_reason'], 'restricted_region')
+
+        # 显式不支持提示优先判封锁
+        denied = geo.parse_gemini_region(f'{VALID_GEMINI_PAGE} Gemini isn\'t currently supported in your country ,2,1,200,"USA"')
+        self.assertFalse(denied['gemini_available'])
+        self.assertEqual(denied['gemini_reason'], 'unsupported_text')
+
+        # HTTP 403/451 或风控跳转 -> 封锁
+        self.assertFalse(geo.parse_gemini_region('', http_status=403)['gemini_available'])
+        self.assertEqual(geo.parse_gemini_region('', http_status=403)['gemini_reason'], 'http_blocked')
+        self.assertFalse(geo.parse_gemini_region(VALID_GEMINI_PAGE, final_url='https://www.google.com/sorry/index')['gemini_available'])
+
+        # 结合动态官方支持地区表：在表内且页面有效 -> 通过；不在表内 -> 封锁
+        supported = frozenset({'US', 'HK', 'JP'})
+        ok_hk = geo.parse_gemini_region(f'{VALID_GEMINI_PAGE},2,1,200,"HKG"', supported_countries=supported)
+        self.assertTrue(ok_hk['gemini_available'])
+        self.assertEqual(ok_hk['gemini_reason'], 'supported_region_page_ok')
+        af = geo.parse_gemini_region(f'{VALID_GEMINI_PAGE},2,1,200,"AFG"', supported_countries=supported)
+        self.assertFalse(af['gemini_available'])
+        self.assertEqual(af['gemini_reason'], 'unsupported_region')
+
+    def test_parse_gemini_supported_countries_excludes_workspace_only(self):
+        sample = '''
+        <ul>
+          <li>Albania</li>
+          <li>Hong Kong</li>
+          <li>Kosovo</li>
+          <li>Macau</li>
+          <li>Mainland China (Workspace only)</li>
+          <li>Sint Maarten</li>
+          <li>U.S. Virgin Islands</li>
+          <li>United States</li>
+          <li>Zimbabwe</li>
+        </ul>
+        '''
+        parsed = geo.parse_gemini_supported_countries(sample)
+        self.assertTrue({'AL', 'HK', 'XK', 'MO', 'SX', 'VI', 'US', 'ZW'}.issubset(parsed))
+        self.assertNotIn('CN', parsed)
+        self.assertNotIn('RS', parsed)
+        self.assertNotIn('NL', parsed)
+
+    @patch.object(geo, 'fetch_evidence')
+    def test_gemini_app_fallback_and_http_403(self, fetch):
+        # 首页缺少有效页面特征时补探 /app?hl=en
+        fetch.side_effect = [
+            ({'status': 'ok', 'http_status': 200}, ',2,1,200,"USA"'),
+            ({'status': 'ok', 'http_status': 200}, f'{VALID_GEMINI_PAGE},2,1,200,"USA"'),
+            ({'status': 'ok', 'http_status': 200}, '"INNERTUBE_CONTEXT_GL":"US","countryCode":"US"'),
+        ]
+        result = geo.probe_google_region({})
+        self.assertTrue(result['gemini_available'])
+        self.assertEqual(result['gemini_reason'], 'region_page_ok')
+        self.assertEqual(fetch.call_count, 3)
+
+        # HTTP 403 直接判封锁，不补探 /app
+        fetch.side_effect = [
+            ({'status': 'error', 'http_status': 403}, ''),
+            ({'status': 'ok', 'http_status': 200}, '"INNERTUBE_CONTEXT_GL":"US","countryCode":"US"'),
+        ]
+        result_403 = geo.probe_google_region({})
+        self.assertFalse(result_403['gemini_available'])
+        self.assertEqual(result_403['gemini_reason'], 'http_blocked')
 
     def test_inconsistency_reads_decision_not_name(self):
         self.assertFalse(geo.is_ip_region_inconsistent({'proxy': {'name': '🇲🇽 墨西哥_1_GOAI'},

@@ -64,6 +64,15 @@ def probe_runner_baseline(args, mihomo_bin, probe_egress=egress_mod.probe_egress
             print(f"      系统路由出口: {sorted(system_ips)} —— 与物理直连不同 (本机经 TUN/系统代理使用节点)，不作基线")
     if not ips:
         print("      [警告] 未取得跑机基线，本轮不做\"出口与本机重合\"淘汰")
+    # 懒加载一次 Google 官方 Gemini 支持地区表 (失败时自动退回受限黑名单模式)
+    try:
+        supported = egress_mod.refresh_gemini_supported_countries(
+            proxies={"http": args.direct_proxy, "https": args.direct_proxy} if args.direct_proxy else None
+        )
+        if supported:
+            print(f"      已同步 Google 官方 Gemini 支持地区表: {len(supported)} 个国家/地区")
+    except Exception:
+        pass
     return ips
 
 
