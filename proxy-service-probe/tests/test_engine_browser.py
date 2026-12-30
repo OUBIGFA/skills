@@ -18,14 +18,25 @@ def fake_browser():
 
 
 class BrowserEgressTests(unittest.IsolatedAsyncioTestCase):
-    async def run_probe(self, before, after, samples=None):
+    async def run_probe(self, before, after, samples=None, preflight=None):
         fb, context = fake_browser()
         samples = samples or [{'status': 'passed', 'played': 10.1}, {'status': 'passed', 'played': 10.1}]
         single = AsyncMock(side_effect=samples)
-        with patch.object(bmod, '_get_context_ip', AsyncMock(side_effect=[before, after])),                 patch.object(bmod, 'probe_single_video', single):
-            result = await youtube_check(fb, 'http://127.0.0.1:40000', expected_ip='1.1.1.1')
+        preflight_res = preflight or {'status': 'passed', 'passed_count': 2, 'samples': []}
+        with patch.object(bmod, '_get_context_ip', AsyncMock(side_effect=[before, after])), \
+                patch.object(bmod, 'probe_youtube_anonymous', return_value=preflight_res), \
+                patch.object(bmod, 'probe_single_video', single):
+            result = await youtube_check(fb, 'http://127.0.0.1:40000', expected_ip='1.1.1.1',
+                                         videos=('jNQXAC9IVRw', 'YE7VzlLtp-4', 'M7lc1UVf-VE'))
         context.close.assert_awaited_once()
         return result, single
+
+    async def test_http_preflight_bot_wall_fails_fast_without_playing(self):
+        bot = {'status': 'bot_required', 'passed_count': 0, 'samples': [{'status': 'bot_required'}]}
+        result, single = await self.run_probe('1.1.1.1', '1.1.1.1', preflight=bot)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['reason'], 'http_preflight_bot_required')
+        self.assertEqual(single.await_count, 0)
 
     async def test_missing_browser_exit_before_playback_does_not_pass(self):
         result, _ = await self.run_probe(None, '1.1.1.1')
@@ -207,6 +218,22 @@ class PlaybackObserverTests(unittest.TestCase):
         self.page.evaluate('''document.body.append("Sign in to confirm you're not a bot")''')
         result = self.tick(2, 1000)
         self.assertTrue(result['botRequired'])
+
+    def test_structured_playability_login_required_is_detected_without_english_text(self):
+        self.page.evaluate('''window.ytInitialPlayerResponse = {
+            playabilityStatus: {status: "LOGIN_REQUIRED", reason: "登录以确认你不是自动程序"}
+        };''')
+        result = self.tick(2, 1000)
+        self.assertTrue(result['botRequired'])
+        self.assertEqual(result['playabilityStatus'], 'LOGIN_REQUIRED')
+
+    def test_structured_playability_unplayable_sets_player_error(self):
+        self.page.evaluate('''window.ytInitialPlayerResponse = {
+            playabilityStatus: {status: "UNPLAYABLE", reason: "Video unavailable"}
+        };''')
+        result = self.tick(2, 1000)
+        self.assertTrue(result['playerError'])
+        self.assertEqual(result['playabilityStatus'], 'UNPLAYABLE')
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@ from dataclasses import asdict
 from .egress import is_ip_region_inconsistent
 from .regions import FOCUS_FAST_DIRECT_REGIONS, FOCUS_HIGH_QUALITY_REGIONS, flag_emoji
 
-CHECKPOINT_VERSION = 5  # v5：Hugging Face 增加完整文件下载与 Xet CAS 验证，旧检查点不可复用
+CHECKPOINT_VERSION = 6  # v6：YouTube 升级为结构化 playabilityStatus + 双层预检/实播验证，旧检查点不可复用
 CHECKPOINT_INTERVAL = 30.0  # 每次全量重写 (数百节点约 10 MB)；中断最多重测 30 秒内完成的节点
 
 

@@ -254,16 +254,26 @@ class TestWAFShieldProbe(unittest.TestCase):
         self.assertEqual(res["score"], 0)
         self.assertTrue(res["degraded"])
 
+    @patch("engine.youtube.probe_youtube_anonymous")
     @patch("engine.services.request_streaming")
-    def test_google_youtube_levels(self, mock_stream):
-        # 模拟 Google 200，YouTube 200 无机器人墙
-        mock_stream.side_effect = [
-            StreamingResponse(200, {}, b"Google Search IP", "curl_cffi"),
-            StreamingResponse(200, {}, b"YouTube Watch Normal Video", "curl_cffi")
-        ]
+    def test_google_youtube_levels(self, mock_stream, mock_yt):
+        # 模拟 Google 200，YouTube 结构化预检 passed
+        mock_stream.return_value = StreamingResponse(200, {}, b"Google Search IP", "curl_cffi")
+        mock_yt.return_value = {"status": "passed", "reason": "all_player_responses_ok", "playability_status": "OK"}
         res = probe_google_youtube()
         self.assertEqual(res["level"], "PASS")
         self.assertEqual(res["score"], 20)
+        self.assertEqual(res["youtube_playability_status"], "OK")
+
+        # YouTube 结构化预检命中 LOGIN_REQUIRED 时必须降为 SOFT_WALL (不能再因 16KB 截断误给 20 分)
+        mock_yt.return_value = {
+            "status": "bot_required", "reason": "Sign in to confirm you're not a bot",
+            "playability_status": "LOGIN_REQUIRED",
+        }
+        res_bot = probe_google_youtube()
+        self.assertEqual(res_bot["level"], "SOFT_WALL")
+        self.assertEqual(res_bot["score"], 6)
+        self.assertTrue(res_bot["youtube_bot_wall"])
 
     @patch("engine.services.request_streaming")
     def test_reddit_fastly_blocked(self, mock_stream):

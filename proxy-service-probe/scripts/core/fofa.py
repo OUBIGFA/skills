@@ -441,6 +441,33 @@ def _sign_fofa_web_message(message: str, private_key_pem: Optional[str] = None) 
         return ""
 
 
+def _is_fofa_auth_error(msg: Optional[str] = None, code: Any = None,
+                        status_code: Optional[int] = None) -> bool:
+    """判断 FoFa Web API 响应或错误消息是否属于 Token 过期/失效/未登录鉴权错误。"""
+    if status_code == 401:
+        return True
+    if code in (-23, 401):
+        return True
+    if not msg:
+        return False
+    m = str(msg).lower()
+    keywords = (
+        "过期",
+        "失效",
+        "未登录",
+        "请先登录",
+        "token 无效",
+        "token无效",
+        "invalid token",
+        "token expired",
+        "expired",
+        "unauthorized",
+        "login required",
+        "http 401",
+    )
+    return any(k in m for k in keywords)
+
+
 def _search_fofa_signed_web_api(qbase64: str, token: str, page: int = 1, size: int = 50,
                                 proxy: Optional[str] = None, timeout: int = 12) -> Tuple[List[str], Optional[str]]:
     """
@@ -481,6 +508,8 @@ def _search_fofa_signed_web_api(qbase64: str, token: str, page: int = 1, size: i
     resp = _make_request(url, headers=headers, proxy_url=proxy, timeout=timeout)
     if not resp:
         return [], "请求超时或网络不可达"
+    if resp.status_code == 401:
+        return [], "Web Token 鉴权失效 (HTTP 401)"
     if resp.status_code != 200:
         return [], f"HTTP 状态码异常 ({resp.status_code})"
 
@@ -502,8 +531,10 @@ def _search_fofa_signed_web_api(qbase64: str, token: str, page: int = 1, size: i
         else:
             msg = data.get("message") or str(data)
             print(f"      [FoFa Web] 检索提示 [代码 {code}]: {msg}")
-            if code == -23 or ("Token" in msg and "失效" in msg):
-                print("      [FoFa Web] 提示: 网页端 Token 已失效，请在浏览器登录 fofa.info 复制最新的 Authorization Token 或配置官方 API Key")
+            if _is_fofa_auth_error(msg, code=code):
+                print("      [FoFa Web] 提示: 网页端 Token 已失效或过期，将触发重新登录续期 (或配置官方 API Key)")
+                if "过期" not in msg and "失效" not in msg:
+                    msg = f"Web Token 失效 [代码 {code}]: {msg}"
             elif code == -3000 or "IP异常" in msg:
                 print("      [FoFa Web] 提示: 当前代理/IP触发了 FoFa 未登录风控限制，需配置有效账号 Token 或官方 API Key")
             return [], msg
@@ -600,12 +631,11 @@ def search_fofa_targets(query: str, config: Optional[Dict[str, Any]] = None,
             )
             if targets:
                 return targets
-            if err and ("过期" in err or "失效" in err):
+            if _is_fofa_auth_error(err):
                 had_expired_token = True
-                if "失效" in err:
-                    need_force_refresh = True
+                need_force_refresh = True
 
-    # 若 Token 未过本地 exp 但被服务端判定失效 (-23)，且配置了账号密码，自动触发一次强制续期并重试
+    # 若 Token 本地未过期但被服务端判定失效/过期/401，且配置了账号密码，自动触发一次强制重新登录并重试
     if need_force_refresh and not cfg.get("key"):
         raw_email = str(cfg.get("email") or (cfg.get("account") or {}).get("username") or "").strip()
         raw_pwd = str(cfg.get("password") or (cfg.get("account") or {}).get("password") or "").strip()
@@ -629,7 +659,7 @@ def search_fofa_targets(query: str, config: Optional[Dict[str, Any]] = None,
                 )
                 if targets:
                     return targets
-                had_expired_token = bool(err and ("过期" in err or "失效" in err))
+                had_expired_token = _is_fofa_auth_error(err)
 
     if not tokens and not cfg.get("key"):
         print("      [FoFa] 提示: 未配置有效 key 或 token，跳过 FoFa 检索")
@@ -858,6 +888,8 @@ def ensure_fofa_token(config: Dict[str, Any], auto_login: bool = True,
     }
     if force_refresh:
         login_kwargs["force_refresh"] = True
+        if tokens:
+            login_kwargs["exclude_tokens"] = list(tokens)
     ok, new_token, msg = login_fofa_and_extract_token(**login_kwargs)
     if ok and new_token:
         # 同步更新内存配置对象，并剔除已过期的旧 Token

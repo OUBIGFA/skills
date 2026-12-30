@@ -820,41 +820,37 @@ def probe_openai_sentinel(proxy: Optional[Union[str, Dict[str, str]]] = None, ti
 
 def probe_google_youtube(proxy: Optional[Union[str, Dict[str, str]]] = None, timeout: float = 3.5) -> Dict[str, Any]:
     """
-    探针 2: Google & YouTube 探针 (reCAPTCHA Enterprise 与机器人验证墙)。
+    探针 2: Google & YouTube 探针 (reCAPTCHA Enterprise 与结构化 playabilityStatus 机器人墙)。
+    复用 engine.youtube 的流式早停解析，修复旧实现仅读前 16 KB 导致漏检 ytInitialPlayerResponse 的缺陷。
     """
-    google_sorry = False
-    youtube_bot_wall = False
+    from .youtube import probe_youtube_anonymous
 
-    # Google 搜索测验
+    google_sorry = False
     try:
         g_resp = request_streaming("GET", "https://www.google.com/search?q=ip&hl=en", proxy=proxy, timeout=timeout)
-        if g_resp.is_google_sorry or g_resp.status_code == 429:
-            google_sorry = True
-        elif g_resp.status_code != 200:
+        if g_resp.is_google_sorry or g_resp.status_code == 429 or g_resp.status_code != 200:
             google_sorry = True
     except Exception:
         google_sorry = True
 
-    # YouTube 播放测验
-    try:
-        yt_resp = request_streaming("GET", "https://www.youtube.com/watch?v=jNQXAC9IVRw", proxy=proxy, timeout=timeout)
-        yt_lower = yt_resp.text.lower()
-        if "login_required" in yt_lower or "confirm you’re not a bot" in yt_lower or "sign in to confirm" in yt_lower:
-            youtube_bot_wall = True
-        elif yt_resp.status_code not in (200, 302):
-            youtube_bot_wall = True
-    except Exception:
-        youtube_bot_wall = True
+    yt_res = probe_youtube_anonymous(
+        proxy, max_samples=1, timeout=(min(3.0, timeout), max(timeout, 6.0)), discover=False
+    )
+    youtube_bot_wall = yt_res.get("status") != "passed"
 
-    # 四级灰度
+    extra = {
+        "youtube_status": yt_res.get("status"),
+        "youtube_reason": yt_res.get("reason"),
+        "youtube_playability_status": yt_res.get("playability_status"),
+    }
     if not google_sorry and not youtube_bot_wall:
-        return {"level": "PASS", "score": 20, "google_sorry": False, "youtube_bot_wall": False}
+        return {"level": "PASS", "score": 20, "google_sorry": False, "youtube_bot_wall": False, **extra}
     elif not youtube_bot_wall and google_sorry:
-        return {"level": "DEGRADED", "score": 12, "google_sorry": True, "youtube_bot_wall": False}
+        return {"level": "DEGRADED", "score": 12, "google_sorry": True, "youtube_bot_wall": False, **extra}
     elif not google_sorry and youtube_bot_wall:
-        return {"level": "SOFT_WALL", "score": 6, "google_sorry": False, "youtube_bot_wall": True}
+        return {"level": "SOFT_WALL", "score": 6, "google_sorry": False, "youtube_bot_wall": True, **extra}
     else:
-        return {"level": "BLOCKED", "score": 0, "google_sorry": True, "youtube_bot_wall": True}
+        return {"level": "BLOCKED", "score": 0, "google_sorry": True, "youtube_bot_wall": True, **extra}
 
 
 REDDIT_URL = "https://www.reddit.com/"

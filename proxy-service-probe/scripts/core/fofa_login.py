@@ -21,6 +21,7 @@ try:
         load_fofa_config,
         inspect_jwt_token,
     )
+    from .local_proxy import resolve_local_proxy
 except (ImportError, ValueError):
     try:
         from scripts.core.fofa import (
@@ -28,6 +29,7 @@ except (ImportError, ValueError):
             load_fofa_config,
             inspect_jwt_token,
         )
+        from scripts.core.local_proxy import resolve_local_proxy
     except ImportError:
         CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
         PARENT_DIR = os.path.dirname(CURRENT_DIR)
@@ -40,12 +42,14 @@ except (ImportError, ValueError):
                 load_fofa_config,
                 inspect_jwt_token,
             )
+            from core.local_proxy import resolve_local_proxy
         except ImportError:
             from fofa import (
                 get_default_config_path,
                 load_fofa_config,
                 inspect_jwt_token,
             )
+            from local_proxy import resolve_local_proxy
 
 LOGIN_URL = "https://i.nosec.org/login?service=https://fofa.info/f_login"
 
@@ -109,6 +113,7 @@ def login_fofa_and_extract_token(
     timeout: int = 60,
     save_to_config: bool = True,
     force_refresh: bool = False,
+    exclude_tokens: Optional[Any] = None,
 ) -> Tuple[bool, Optional[str], str]:
     """
     执行自动化登录 FoFa 并获取有效 Web Token。
@@ -153,7 +158,8 @@ def login_fofa_and_extract_token(
         or os.environ.get("FOFA_PASSWORD")
         or ""
     )
-    final_proxy = proxy or cfg.get("proxy") or os.environ.get("FOFA_PROXY") or ""
+    raw_proxy = proxy or cfg.get("proxy") or os.environ.get("FOFA_PROXY") or ""
+    final_proxy = resolve_local_proxy(raw_proxy) or ""
     final_user_data_dir = os.path.abspath(user_data_dir or cfg.get("user_data_dir") or get_default_profile_dir())
 
     try:
@@ -186,6 +192,12 @@ def login_fofa_and_extract_token(
     extracted_token: Optional[str] = None
     success = False
     message = ""
+
+    rejected_tokens = set()
+    if exclude_tokens:
+        for t in exclude_tokens:
+            if isinstance(t, str) and t.strip():
+                rejected_tokens.add(t.strip())
 
     with sync_playwright() as p:
         # 使用持久化上下文以保留 Cookies、LocalStorage、设备指纹与 Turnstile 信任状态
@@ -249,7 +261,7 @@ def login_fofa_and_extract_token(
 
             page = context.pages[0] if context.pages else context.new_page()
 
-            # 若指定 force_refresh，先清理已有的 fofa_token Cookie，确保捕获新签发凭据
+            # 若指定 force_refresh，先清理已有的 fofa_token Cookie，确保重新走一遍认证流程
             if force_refresh:
                 try:
                     existing_cookies = context.cookies()
@@ -319,10 +331,13 @@ def login_fofa_and_extract_token(
                 try:
                     cookies = context.cookies()
                     for c in cookies:
-                        if c.get("name") == "fofa_token" and c.get("value"):
-                            info = inspect_jwt_token(c["value"])
+                        val = c.get("value")
+                        if c.get("name") == "fofa_token" and val:
+                            if val.strip() in rejected_tokens:
+                                continue
+                            info = inspect_jwt_token(val)
                             if info.get("valid") and not info.get("expired"):
-                                extracted_token = c["value"]
+                                extracted_token = val
                                 success = True
                                 message = f"成功捕获有效 Token (用户: {info.get('username')}, 到期: {info.get('exp_dt')})"
                                 break
@@ -335,17 +350,49 @@ def login_fofa_and_extract_token(
                         if "fofa.info" in (page.url or ""):
                             ls_tok = page.evaluate("""() => {
                                 try {
-                                    return localStorage.getItem('fofa_token') || '';
+                                    const direct = localStorage.getItem('fofa_token') || '';
+                                    if (direct) return direct;
+                                    for (let i = 0; i < localStorage.length; i++) {
+                                        const k = localStorage.key(i) || '';
+                                        const v = localStorage.getItem(k) || '';
+                                        if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(v.trim())) {
+                                            return v.trim();
+                                        }
+                                    }
+                                    return '';
                                 } catch (e) {
                                     return '';
                                 }
                             }""")
-                            if ls_tok:
+                            if ls_tok and ls_tok.strip() not in rejected_tokens:
                                 info = inspect_jwt_token(ls_tok)
                                 if info.get("valid") and not info.get("expired"):
                                     extracted_token = ls_tok
                                     success = True
                                     message = f"成功捕获有效 Token (用户: {info.get('username')}, 到期: {info.get('exp_dt')})"
+                    except Exception:
+                        pass
+
+                # 若已在 fofa.info 登录态但 Cookie/localStorage 仅剩被 exclude_tokens 标记的旧 Token，
+                # 说明服务端并未轮换新 JWT，避免白白挂起超时：记录诊断提示并跳出等待
+                if not success and rejected_tokens and "fofa.info" in (page.url or ""):
+                    try:
+                        cookies_now = context.cookies()
+                        same_tok = next(
+                            (
+                                c.get("value") for c in cookies_now
+                                if c.get("name") == "fofa_token" and (c.get("value") or "").strip() in rejected_tokens
+                            ),
+                            None,
+                        )
+                        if same_tok:
+                            info = inspect_jwt_token(same_tok)
+                            if info.get("valid") and not info.get("expired"):
+                                print("    [*] 检测到已跳转至 fofa.info，但服务端重新下发了同一枚未过期 Token")
+                                extracted_token = same_tok
+                                success = True
+                                message = f"已重新登录并确认有效 Token (用户: {info.get('username')}, 到期: {info.get('exp_dt')})"
+                                break
                     except Exception:
                         pass
 

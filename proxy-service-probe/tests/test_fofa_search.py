@@ -522,6 +522,68 @@ proxies:
         mock_web_api.assert_called_once()
         self.assertEqual(mock_web_api.call_args.kwargs.get("token"), new_jwt)
 
+    def test_is_fofa_auth_error(self):
+        from core.fofa import _is_fofa_auth_error
+        self.assertTrue(_is_fofa_auth_error(status_code=401))
+        self.assertTrue(_is_fofa_auth_error("any msg", code=-23))
+        self.assertTrue(_is_fofa_auth_error("Token 已过期"))
+        self.assertTrue(_is_fofa_auth_error("请先登录"))
+        self.assertTrue(_is_fofa_auth_error("Web Token 鉴权失效 (HTTP 401)"))
+        self.assertFalse(_is_fofa_auth_error("请求超时或网络不可达"))
+        self.assertFalse(_is_fofa_auth_error("IP异常", code=-3000))
+
+    @patch("core.fofa._make_request")
+    @patch("core.fofa_login.login_fofa_and_extract_token")
+    def test_search_fofa_targets_refreshes_on_server_401_and_code_minus_23(self, mock_login, mock_req):
+        future_payload = {"username": "active_user", "exp": 2500000000}
+        p_b64 = base64.urlsafe_b64encode(json.dumps(future_payload).encode()).decode().rstrip("=")
+        old_jwt = f"eyJhbGciOiJIUzI1NiJ9.{p_b64}.oldsig"
+        new_jwt = f"eyJhbGciOiJIUzI1NiJ9.{p_b64}.newsig"
+
+        resp_401 = MagicMock(status_code=401)
+        resp_ok = MagicMock(status_code=200)
+        resp_ok.json.return_value = {
+            "code": 0,
+            "data": {"assets": [{"link": "https://relogin-ok.example.com/sub"}]},
+        }
+        mock_req.side_effect = [resp_401, resp_ok]
+        mock_login.return_value = (True, new_jwt, "重新登录成功")
+
+        cfg = {
+            "token": old_jwt,
+            "tokens_list": [old_jwt],
+            "account": {"username": "user@example.com", "password": "secret"},
+        }
+        targets = search_fofa_targets("recommended", config=cfg)
+        self.assertEqual(targets, ["https://relogin-ok.example.com/sub"])
+        mock_login.assert_called_once()
+        self.assertTrue(mock_login.call_args.kwargs.get("force_refresh"))
+        self.assertIn(old_jwt, mock_login.call_args.kwargs.get("exclude_tokens", []))
+
+    @patch("core.fofa._search_fofa_signed_web_api")
+    @patch("core.fofa_login.login_fofa_and_extract_token")
+    def test_search_fofa_targets_force_refreshes_on_server_expired_msg(self, mock_login, mock_web_api):
+        future_payload = {"username": "active_user", "exp": 2500000000}
+        p_b64 = base64.urlsafe_b64encode(json.dumps(future_payload).encode()).decode().rstrip("=")
+        old_jwt = f"eyJhbGciOiJIUzI1NiJ9.{p_b64}.oldsig"
+        new_jwt = f"eyJhbGciOiJIUzI1NiJ9.{p_b64}.newsig"
+
+        mock_web_api.side_effect = [
+            ([], "Web Token 已过期"),
+            (["https://after-expired-relogin.example.com/sub"], None),
+        ]
+        mock_login.return_value = (True, new_jwt, "重新登录成功")
+
+        cfg = {
+            "token": old_jwt,
+            "tokens_list": [old_jwt],
+            "account": {"username": "user@example.com", "password": "secret"},
+        }
+        targets = search_fofa_targets("recommended", config=cfg)
+        self.assertEqual(targets, ["https://after-expired-relogin.example.com/sub"])
+        mock_login.assert_called_once()
+        self.assertTrue(mock_login.call_args.kwargs.get("force_refresh"))
+
     def test_deduplicate_and_sort_prioritizes_focus_regions_and_quality_hints(self):
         from engine.regions import classify_candidate_focus, summarize_candidate_focus
         raw_proxies = [

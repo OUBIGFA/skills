@@ -171,8 +171,8 @@ def main(argv=None):
         )
         return 0 if ok else 1
 
-    # 自动续期检查：若指定了 --auto-login，或已配置账号密码且选用 fofa/all 引擎时，先调用 ensure_fofa_token 检查与续期
-    if args.engine in ("all", "fofa") and (args.auto_login or (cfg.get("email") and cfg.get("password"))):
+    # 自动续期检查：若未配置官方 API Key，且指定了 --auto-login 或已配置账号密码，在选用 fofa/all 引擎时先检查与续期
+    if args.engine in ("all", "fofa") and not cfg.get("key") and (args.auto_login or (cfg.get("email") and cfg.get("password"))):
         auth_ok, auth_msg = ensure_fofa_token(
             cfg,
             auto_login=True,

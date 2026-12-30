@@ -81,6 +81,61 @@ class TestFoFaLoginProfile(unittest.TestCase):
         call_kwargs = mock_p.chromium.launch_persistent_context.call_args[1]
         self.assertEqual(call_kwargs.get("user_data_dir"), get_default_profile_dir())
 
+    @patch("playwright.sync_api.sync_playwright")
+    def test_force_refresh_skips_excluded_token(self, mock_playwright):
+        mock_p = MagicMock()
+        mock_playwright.return_value.__enter__.return_value = mock_p
+        mock_context = MagicMock()
+        mock_p.chromium.launch_persistent_context.return_value = mock_context
+        mock_page = MagicMock()
+        mock_page.is_closed.return_value = False
+        mock_page.url = "https://i.nosec.org/login"
+        mock_context.pages = [mock_page]
+        mock_context.cookies.side_effect = [
+            [{"name": "fofa_token", "value": "revoked.old.token"}],
+            [{"name": "fofa_token", "value": "revoked.old.token"}],
+            [{"name": "fofa_token", "value": "fresh.new.token"}],
+        ]
+
+        with patch("core.fofa_login.inspect_jwt_token") as mock_jwt:
+            mock_jwt.return_value = {"valid": True, "expired": False, "username": "u", "exp_dt": "2027-01-27"}
+            with patch("core.fofa_login.update_fofa_config_token"):
+                ok, token, _ = login_fofa_and_extract_token(
+                    email="u@example.com",
+                    password="p",
+                    timeout=5,
+                    save_to_config=False,
+                    force_refresh=True,
+                    exclude_tokens=["revoked.old.token"],
+                )
+                self.assertTrue(ok)
+                self.assertEqual(token, "fresh.new.token")
+
+    @patch("core.fofa_login.resolve_local_proxy", return_value="http://127.0.0.1:7890")
+    @patch("playwright.sync_api.sync_playwright")
+    def test_auto_proxy_resolved_before_launch(self, mock_playwright, mock_resolve):
+        mock_p = MagicMock()
+        mock_playwright.return_value.__enter__.return_value = mock_p
+        mock_context = MagicMock()
+        mock_p.chromium.launch_persistent_context.return_value = mock_context
+        mock_context.cookies.return_value = [{"name": "fofa_token", "value": "dummy.token"}]
+
+        with patch("core.fofa_login.inspect_jwt_token") as mock_jwt:
+            mock_jwt.return_value = {"valid": True, "expired": False, "username": "u", "exp_dt": "2027-01-27"}
+            with patch("core.fofa_login.update_fofa_config_token"):
+                ok, _, _ = login_fofa_and_extract_token(
+                    email="u@example.com",
+                    password="p",
+                    proxy="auto",
+                    timeout=5,
+                    save_to_config=False,
+                )
+                self.assertTrue(ok)
+
+        mock_resolve.assert_called_once_with("auto")
+        call_kwargs = mock_p.chromium.launch_persistent_context.call_args[1]
+        self.assertEqual(call_kwargs.get("proxy"), {"server": "http://127.0.0.1:7890"})
+
 
 if __name__ == "__main__":
     unittest.main()
